@@ -251,6 +251,41 @@ struct PackageVisitor : public BaseVisitor {
 // Module Conversion
 //===----------------------------------------------------------------------===//
 
+/// Check whether a timing control is an event control on signals without any
+/// edges or `iff` conditions, such as `@(a or b)`.
+static bool isEdgelessEventControl(const slang::ast::TimingControl &ctrl) {
+  SmallVector<const slang::ast::TimingControl *> worklist;
+  worklist.push_back(&ctrl);
+  while (!worklist.empty()) {
+    const auto *current = worklist.pop_back_val();
+    if (auto *signal = current->as_if<slang::ast::SignalEventControl>()) {
+      if (signal->edge != slang::ast::EdgeKind::None || signal->iffCondition)
+        return false;
+      continue;
+    }
+    auto *list = current->as_if<slang::ast::EventListControl>();
+    if (!list)
+      return false;
+    worklist.append(list->events.begin(), list->events.end());
+  }
+  return true;
+}
+
+/// Check whether a statement contains any timing control or wait.
+static bool hasTimingControl(const slang::ast::Statement &stmt) {
+  bool found = false;
+  stmt.visit(slang::ast::makeVisitor(
+      [&](auto &visitor, const slang::ast::TimedStatement &) { found = true; },
+      [&](auto &visitor, const slang::ast::WaitStatement &) { found = true; },
+      [&](auto &visitor, const slang::ast::WaitForkStatement &) {
+        found = true;
+      },
+      [&](auto &visitor, const slang::ast::WaitOrderStatement &) {
+        found = true;
+      }));
+  return found;
+}
+
 static moore::ProcedureKind
 convertProcedureKind(slang::ast::ProceduralBlockKind kind) {
   switch (kind) {
@@ -954,6 +989,16 @@ struct ModuleVisitor : public BaseVisitor {
       if (procNode.procedureKind == slang::ast::ProceduralBlockKind::Always &&
           stmt &&
           stmt->timing.kind == slang::ast::TimingControlKind::ImplicitEvent)
+        return convertProcedure(moore::ProcedureKind::AlwaysComb, stmt->stmt);
+    }
+
+    // Detect `always @(a, b, ...) <stmt>` without edges and convert it to
+    // `always_comb <stmt>` if requested by the user.
+    if (context.options.lowerAlwaysAtSignalsAsComb &&
+        procNode.procedureKind == slang::ast::ProceduralBlockKind::Always) {
+      auto *stmt = procNode.getBody().as_if<slang::ast::TimedStatement>();
+      if (stmt && isEdgelessEventControl(stmt->timing) &&
+          !hasTimingControl(stmt->stmt))
         return convertProcedure(moore::ProcedureKind::AlwaysComb, stmt->stmt);
     }
 
