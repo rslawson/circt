@@ -220,11 +220,26 @@ bool signals::hasBitRepresentation(Type type) {
 }
 
 bool signals::isSupportedType(Type type) {
-  return hasBitRepresentation(type) || isa<sim::DynamicStringType>(type);
+  SmallVector<Type> worklist;
+  worklist.push_back(type);
+  while (!worklist.empty()) {
+    auto current = worklist.pop_back_val();
+    if (hasBitRepresentation(current) || isa<sim::DynamicStringType>(current))
+      continue;
+    // Structs containing values without a bit representation, such as
+    // strings, are compared field by field.
+    auto structType = dyn_cast<hw::StructType>(current);
+    if (!structType)
+      return false;
+    for (auto &field : structType.getElements())
+      worklist.push_back(field.type);
+  }
+  return true;
 }
 
 bool signals::isOpaque(Type type) {
-  return isa<FloatType, sim::DynamicStringType>(type);
+  return isa<FloatType, sim::DynamicStringType>(type) ||
+         !hasBitRepresentation(type);
 }
 
 /// Arrays wider than this many bits are compared and stored elementwise,
@@ -282,14 +297,15 @@ SignalStorage SignalStorage::fromStates(ValueRange states) {
   return storage;
 }
 
-/// Create a loop over the elements of an array with `numElements` elements,
-/// accumulating an `i1` with a logical OR. The `body` is called with the
-/// builder, the element index as `i64`, and the element index as an integer
-/// suitable for indexing into the array, and returns the `i1` for the element.
-static Value
-emitAnyElement(OpBuilder &builder, Location loc, uint64_t numElements,
-               Value lowBound, Value highBound,
-               llvm::function_ref<Value(OpBuilder &, Value, Value)> body) {
+/// Start a loop over the elements of an array with `numElements` elements,
+/// which accumulates an `i1` with a logical OR, and move the builder into the
+/// loop body. Sets `i64Index` to the element index as `i64`, and `index` to the
+/// element index as an integer suitable for indexing into the array. The loop
+/// is completed by `endAnyElement`.
+static scf::ForOp beginAnyElement(OpBuilder &builder, Location loc,
+                                  uint64_t numElements, Value lowBound,
+                                  Value highBound, Value &i64Index,
+                                  Value &index) {
   auto i64Type = builder.getI64Type();
   auto indexWidth = llvm::Log2_64_Ceil(numElements);
   if (!lowBound)
@@ -301,39 +317,132 @@ emitAnyElement(OpBuilder &builder, Location loc, uint64_t numElements,
       hw::ConstantOp::create(builder, loc, builder.getI1Type(), 0);
   auto forOp = scf::ForOp::create(builder, loc, lowBound, highBound, step,
                                   ValueRange{falseValue});
-  OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(forOp.getBody());
-  Value i64Index = forOp.getInductionVar();
-  Value index = i64Index;
+  i64Index = forOp.getInductionVar();
+  index = i64Index;
   if (indexWidth < 64)
     index = comb::ExtractOp::create(builder, loc, i64Index, 0,
                                     std::max(indexWidth, 1u));
-  auto element = body(builder, i64Index, index);
+  return forOp;
+}
+
+/// Complete a loop started by `beginAnyElement` with the `i1` for the current
+/// element, move the builder to `ip`, and return the result of the loop.
+static Value endAnyElement(OpBuilder &builder, Location loc, scf::ForOp forOp,
+                           Value element, OpBuilder::InsertPoint ip) {
   auto any =
       comb::OrOp::create(builder, loc, forOp.getRegionIterArg(0), element);
   scf::YieldOp::create(builder, loc, ValueRange{any});
+  builder.restoreInsertionPoint(ip);
   return forOp.getResult(0);
+}
+
+/// Create a loop over the elements of an array with `numElements` elements,
+/// accumulating an `i1` with a logical OR. The `body` is called with the
+/// builder, the element index as `i64`, and the element index as an integer
+/// suitable for indexing into the array, and returns the `i1` for the element.
+static Value
+emitAnyElement(OpBuilder &builder, Location loc, uint64_t numElements,
+               Value lowBound, Value highBound,
+               llvm::function_ref<Value(OpBuilder &, Value, Value)> body) {
+  auto ip = builder.saveInsertionPoint();
+  Value i64Index, index;
+  auto forOp = beginAnyElement(builder, loc, numElements, lowBound, highBound,
+                               i64Index, index);
+  auto element = body(builder, i64Index, index);
+  return endAnyElement(builder, loc, forOp, element, ip);
 }
 
 Value signals::emitChanged(OpBuilder &builder, Location loc, Value lhs,
                            Value rhs) {
-  if (isa<sim::DynamicStringType>(lhs.getType()))
-    return sim::StringCmpOp::create(builder, loc, sim::StringCmpPredicate::ne,
-                                    lhs, rhs);
-  // Compare large arrays elementwise in a loop, rather than as huge integers.
-  if (isLargeArray(lhs.getType())) {
-    auto arrayType = cast<hw::ArrayType>(lhs.getType());
-    return emitAnyElement(
-        builder, loc, arrayType.getNumElements(), {}, {},
-        [&](OpBuilder &builder, Value, Value index) {
-          return emitChanged(builder, loc,
-                             hw::ArrayGetOp::create(builder, loc, lhs, index),
-                             hw::ArrayGetOp::create(builder, loc, rhs, index));
-        });
+  // Structs without a bit representation are compared field by field, and
+  // large arrays elementwise in a loop, rather than as huge integers. These
+  // comparisons are kept on a stack while the comparisons of their parts are
+  // emitted.
+  struct Comparison {
+    Value lhs, rhs;
+    // For structs, the next field to compare and the accumulated result of the
+    // fields compared so far.
+    unsigned nextField = 0;
+    Value changed;
+    // For arrays, the loop over the elements, the element index, and the
+    // insertion point after the loop.
+    scf::ForOp forOp;
+    Value index;
+    OpBuilder::InsertPoint ip;
+  };
+  SmallVector<Comparison> stack;
+
+  // Compare two values directly, or start comparing them part by part, in which
+  // case this returns null.
+  auto compare = [&](Value lhs, Value rhs) -> Value {
+    if (isa<sim::DynamicStringType>(lhs.getType()))
+      return sim::StringCmpOp::create(builder, loc, sim::StringCmpPredicate::ne,
+                                      lhs, rhs);
+    if (auto structType = dyn_cast<hw::StructType>(lhs.getType());
+        structType && !hasBitRepresentation(structType)) {
+      stack.push_back({lhs, rhs});
+      return {};
+    }
+    if (isLargeArray(lhs.getType())) {
+      auto arrayType = cast<hw::ArrayType>(lhs.getType());
+      Comparison comparison{lhs, rhs};
+      comparison.ip = builder.saveInsertionPoint();
+      Value i64Index;
+      comparison.forOp =
+          beginAnyElement(builder, loc, arrayType.getNumElements(), {}, {},
+                          i64Index, comparison.index);
+      stack.push_back(comparison);
+      return {};
+    }
+    return comb::ICmpOp::create(builder, loc, comb::ICmpPredicate::ne,
+                                toBits(builder, loc, lhs),
+                                toBits(builder, loc, rhs));
+  };
+
+  // Compare the parts of the values on the stack, using the result of the
+  // comparison of the previous part to continue the comparison on the top of
+  // the stack.
+  Value changed = compare(lhs, rhs);
+  while (!stack.empty()) {
+    auto &comparison = stack.back();
+    Value partLhs, partRhs;
+    if (comparison.forOp) {
+      // Arrays compare one element in the loop body.
+      if (changed) {
+        changed = endAnyElement(builder, loc, comparison.forOp, changed,
+                                comparison.ip);
+        stack.pop_back();
+        continue;
+      }
+      partLhs = hw::ArrayGetOp::create(builder, loc, comparison.lhs,
+                                       comparison.index);
+      partRhs = hw::ArrayGetOp::create(builder, loc, comparison.rhs,
+                                       comparison.index);
+    } else {
+      // Structs compare one field after another.
+      if (changed)
+        comparison.changed =
+            comparison.changed
+                ? comb::OrOp::create(builder, loc, comparison.changed, changed)
+                : changed;
+      auto fields =
+          cast<hw::StructType>(comparison.lhs.getType()).getElements();
+      if (comparison.nextField == fields.size()) {
+        changed = comparison.changed;
+        if (!changed)
+          changed =
+              hw::ConstantOp::create(builder, loc, builder.getI1Type(), 0);
+        stack.pop_back();
+        continue;
+      }
+      auto name = fields[comparison.nextField++].name;
+      partLhs = hw::StructExtractOp::create(builder, loc, comparison.lhs, name);
+      partRhs = hw::StructExtractOp::create(builder, loc, comparison.rhs, name);
+    }
+    changed = compare(partLhs, partRhs);
   }
-  return comb::ICmpOp::create(builder, loc, comb::ICmpPredicate::ne,
-                              toBits(builder, loc, lhs),
-                              toBits(builder, loc, rhs));
+  return changed;
 }
 
 Value signals::toBits(OpBuilder &builder, Location loc, Value value) {
@@ -523,8 +632,18 @@ void signals::emitDrive(OpBuilder &builder, Location loc, Value arcContext,
   }
 
   // Otherwise update the signal's shadow storage, which will be applied once
-  // the delay has elapsed.
-  auto oldNext = StateReadOp::create(builder, loc, storage.next);
+  // the delay has elapsed. Opaque signals are updated as a whole, so a drive
+  // of a part of them starts from the current value if no update is pending.
+  Value oldNext = StateReadOp::create(builder, loc, storage.next);
+  if (isOpaque(type) && !projections.empty()) {
+    auto mask = StateReadOp::create(builder, loc, storage.mask);
+    auto noPending = comb::ICmpOp::create(
+        builder, loc, comb::ICmpPredicate::eq, mask,
+        hw::ConstantOp::create(builder, loc, mask.getType(), 0));
+    oldNext = comb::MuxOp::create(
+        builder, loc, noPending,
+        StateReadOp::create(builder, loc, storage.value), oldNext);
+  }
   auto newNext = inject(builder, loc, oldNext, projections, value);
   StateWriteOp::create(builder, loc, storage.next, newNext);
 
