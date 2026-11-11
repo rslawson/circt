@@ -212,6 +212,9 @@ struct ModuleLowering {
   void requestDelta(OpBuilder &builder, Location loc);
   LogicalResult lowerPendingSignalUpdates();
   LogicalResult lowerCoroutineSignals(CoroutineDefineOp defineOp);
+  LogicalResult
+  lowerCoroutineSignalArgs(CoroutineDefineOp defineOp,
+                           SmallVectorImpl<CoroutineDefineOp> &callees);
 };
 } // namespace
 
@@ -566,8 +569,24 @@ static SmallVector<Type, 4> getSignalStorageTypes(llhd::RefType type) {
 /// to the entry block's argument throughout the body. The coroutine lowering
 /// persists these values across suspension points. The corresponding
 /// arguments of resume blocks are expanded as well, but remain unused.
+///
+/// The coroutines called with signal arguments are lowered as well, since the
+/// states of the signals are passed on to them.
 LogicalResult
 ModuleLowering::lowerCoroutineSignals(CoroutineDefineOp defineOp) {
+  SmallVector<CoroutineDefineOp> worklist;
+  worklist.push_back(defineOp);
+  while (!worklist.empty())
+    if (failed(lowerCoroutineSignalArgs(worklist.pop_back_val(), worklist)))
+      return failure();
+  return success();
+}
+
+/// Lower the signal arguments of a single coroutine. See
+/// `lowerCoroutineSignals`. Adds the coroutines called with signal arguments to
+/// `callees`, which must be lowered as well.
+LogicalResult ModuleLowering::lowerCoroutineSignalArgs(
+    CoroutineDefineOp defineOp, SmallVectorImpl<CoroutineDefineOp> &callees) {
   if (!loweredCoroutines.insert(defineOp).second)
     return success();
   auto argTypes = defineOp.getArgumentTypes();
@@ -706,6 +725,36 @@ ModuleLowering::lowerCoroutineSignals(CoroutineDefineOp defineOp) {
     signals::emitDrive(builder, loc, arcContext, storage, projections, value,
                        delay);
     op->erase();
+  }
+
+  // Pass the states of signal arguments on to called coroutines, whose
+  // signal arguments are expanded in the same way.
+  SmallVector<CoroutineCallOp> callOps;
+  defineOp.walk([&](CoroutineCallOp callOp) { callOps.push_back(callOp); });
+  for (auto callOp : callOps) {
+    if (!llvm::any_of(callOp.getArgs().getTypes(),
+                      [](Type type) { return isa<llhd::RefType>(type); }))
+      continue;
+    auto calleeOp =
+        symbolTable.lookup<CoroutineDefineOp>(callOp.getCalleeAttr().getAttr());
+    if (!calleeOp)
+      return callOp.emitOpError() << "calls unknown coroutine";
+    callees.push_back(calleeOp);
+    SmallVector<Value> newArgs;
+    for (auto arg : callOp.getArgs()) {
+      if (!isa<llhd::RefType>(arg.getType())) {
+        newArgs.push_back(arg);
+        continue;
+      }
+      auto it = expandedArgs.find(arg);
+      if (it == expandedArgs.end())
+        return callOp.emitOpError()
+               << "passes unsupported signal reference to coroutine; only "
+                  "entire signals are supported";
+      newArgs.append({it->second.value, it->second.next, it->second.mask,
+                      it->second.time});
+    }
+    callOp.getArgsMutable().assign(newArgs);
   }
 
   // Remove the projections, which should now be unused, and the old arguments.
