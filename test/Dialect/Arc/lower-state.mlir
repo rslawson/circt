@@ -103,23 +103,35 @@ hw.module @ReadsAfterUpdate(in %clock: !seq.clock, in %a: i42, out b: i42) {
   hw.output %q1 : i42
 }
 
+// Clocks derived from states observe the value of the state at the beginning of
+// the evaluation. A change of the state requests another evaluation in the same
+// time step, in which the clock observes the new value.
 // CHECK-LABEL: arc.model @ClockDivBy4
 hw.module @ClockDivBy4(in %clock: !seq.clock, out z: !seq.clock) {
   // CHECK: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
   // CHECK: [[Q1:%.+]] = arc.alloc_state %arg0 {name = "q1"}
   // CHECK: [[TMP1:%.+]] = arc.state_read %in_clock
+  // CHECK: [[Q0_START:%.+]] = arc.state_read [[Q0]]
   // CHECK: [[TMP2:%.+]] = seq.from_clock [[TMP1]]
   // CHECK: [[CLOCK_EDGE:%.+]] = comb.and {{%.+}}, [[TMP2]]
   // CHECK: scf.if [[CLOCK_EDGE]] {
-  // CHECK:   arc.state_write [[Q0]]
+  // CHECK:   [[Q0_NEXT:%.+]] = arc.call @Not
+  // CHECK:   [[Q0_PREV:%.+]] = arc.state_read [[Q0]]
+  // CHECK:   arc.state_write [[Q0]] = [[Q0_NEXT]] :
+  // CHECK:   [[PREV:%.+]] = seq.from_clock [[Q0_PREV]]
+  // CHECK:   [[NEXT:%.+]] = seq.from_clock [[Q0_NEXT]]
+  // CHECK:   [[CHANGED:%.+]] = comb.icmp ne [[PREV]], [[NEXT]]
+  // CHECK:   scf.if [[CHANGED]] {
+  // CHECK:     arc.set_next_wakeup
+  // CHECK:   }
   // CHECK: }
   %q0 = arc.state @Not(%q0) clock %clock latency 1 {names = ["q0"]} : (!seq.clock) -> !seq.clock
-  // CHECK: [[TMP1:%.+]] = arc.state_read [[Q0]]
-  // CHECK: [[TMP2:%.+]] = seq.from_clock [[TMP1]]
+  // CHECK: [[TMP2:%.+]] = seq.from_clock [[Q0_START]]
   // CHECK: [[Q0_EDGE:%.+]] = comb.and {{%.+}}, [[TMP2]]
   // CHECK: scf.if [[Q0_EDGE]] {
+  // CHECK-NOT: arc.set_next_wakeup
   // CHECK:   arc.state_write [[Q1]]
-  // CHECK: }
+  // CHECK-NEXT: }
   %q1 = arc.state @Not(%q1) clock %q0 latency 1 {names = ["q1"]} : (!seq.clock) -> !seq.clock
   // CHECK: [[Q1_NEW:%.+]] = arc.state_read [[Q1]]
   // CHECK: arc.state_write %out_z = [[Q1_NEW]]
@@ -618,8 +630,8 @@ hw.module @OpsWithRegions(in %clock: !seq.clock, in %a: i42, in %b: i1, out c: i
 hw.module @Triggered(in %clock: i1, in %a: i42) {
   // CHECK: [[IN_CLOCK:%.+]] = arc.root_input "clock"
   // CHECK: [[IN_A:%.+]] = arc.root_input "a"
-  // CHECK: [[A:%.+]] = arc.state_read [[IN_A]]
-  // CHECK: [[CLOCK:%.+]] = arc.state_read [[IN_CLOCK]]
+  // CHECK-DAG: [[A:%.+]] = arc.state_read [[IN_A]]
+  // CHECK-DAG: [[CLOCK:%.+]] = arc.state_read [[IN_CLOCK]]
   // CHECK: [[OLD_CLOCK:%.+]] = arc.state_read
   // CHECK: arc.state_write
   // CHECK: [[EDGE:%.+]] = comb.xor [[OLD_CLOCK]], [[CLOCK]]
