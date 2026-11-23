@@ -33,12 +33,28 @@ func.func @entry() {
     %lb = arith.constant 0 : index
     %ub = arith.constant 10 : index
     %step = arith.constant 1 : index
+    %true = arith.constant true
     scf.for %i = %lb to %ub step %step {
       %i0 = index.castu %i : index to i1
       %clock = seq.to_clock %i0
 
       arc.sim.set_input %dut, "clock" = %clock : !seq.clock, !arc.sim.instance<@ClockDivBy4>
       arc.sim.step %dut : !arc.sim.instance<@ClockDivBy4>
+
+      // The divided clocks are derived from registers. Their edges take effect
+      // in further evaluations in the same time step, which the model requests
+      // by scheduling a wakeup at the current time.
+      %ctx = arc.as_context %dut : !arc.sim.instance<@ClockDivBy4>
+      scf.while : () -> () {
+        %now = arc.current_time %ctx
+        %next = arc.get_next_wakeup %ctx
+        %settled = arith.cmpi ne, %now, %next : i64
+        %pending = arith.xori %settled, %true : i1
+        scf.condition(%pending)
+      } do {
+        arc.sim.step %dut : !arc.sim.instance<@ClockDivBy4>
+        scf.yield
+      }
 
       %0 = arc.sim.get_port %dut, "div1" : !seq.clock, !arc.sim.instance<@ClockDivBy4>
       %1 = arc.sim.get_port %dut, "div2" : !seq.clock, !arc.sim.instance<@ClockDivBy4>
