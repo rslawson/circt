@@ -4184,18 +4184,33 @@ Value Context::convertSystemCall(
   // Command Line Input System Functions
   //===--------------------------------------------------------------------===//
 
+  // The plusarg names and formats must be known at compile time. Besides
+  // string literals, accept constant expressions such as concatenations of
+  // string parameters and literals.
+  auto getConstantPlusArgString =
+      [&](const slang::ast::Expression &expr) -> std::optional<std::string> {
+    if (auto *strLit =
+            expr.unwrapImplicitConversions().as_if<slang::ast::StringLiteral>())
+      return std::string(strLit->getValue());
+    auto value = evaluateConstant(expr);
+    if (value.isString())
+      return value.str();
+    if (value.isInteger() && !value.integer().hasUnknown())
+      return value.convertToStr().str();
+    return std::nullopt;
+  };
+
   if (nameId == ksn::TestPlusArgs) {
     // Slang already checks the arity of `$test$plusargs`.
     assert(numArgs == 1 && "`$test$plusargs` takes 1 argument");
-    auto *strLit =
-        args[0]->unwrapImplicitConversions().as_if<slang::ast::StringLiteral>();
-    if (!strLit)
-      return emitError(loc) << "`$test$plusargs` argument must be a string "
-                               "literal",
+    auto str = getConstantPlusArgString(*args[0]);
+    if (!str)
+      return emitError(loc) << "`$test$plusargs` argument must be a constant "
+                               "string",
              Value{};
     auto foundTy = moore::IntType::getInt(getContext(), 1);
-    return moore::PlusArgsTestBIOp::create(
-        builder, loc, foundTy, builder.getStringAttr(strLit->getValue()));
+    return moore::PlusArgsTestBIOp::create(builder, loc, foundTy,
+                                           builder.getStringAttr(*str));
   }
 
   if (nameId == ksn::ValuePlusArgs) {
@@ -4203,11 +4218,10 @@ Value Context::convertSystemCall(
     // written back into the second (lvalue) argument, and the function returns
     // whether a matching plusarg was found.
     assert(numArgs == 2 && "`$value$plusargs` takes 2 arguments");
-    auto *strLit =
-        args[0]->unwrapImplicitConversions().as_if<slang::ast::StringLiteral>();
-    if (!strLit)
-      return emitError(loc) << "`$value$plusargs` format must be a string "
-                               "literal",
+    auto format = getConstantPlusArgString(*args[0]);
+    if (!format)
+      return emitError(loc) << "`$value$plusargs` format must be a constant "
+                               "string",
              Value{};
     // Slang emits output arguments as a `<lvalue> = EmptyArgument` assignment;
     // unpack it to recover the lvalue that receives the parsed value.
@@ -4221,8 +4235,7 @@ Value Context::convertSystemCall(
     auto resultType = cast<moore::RefType>(lvalue.getType()).getNestedType();
     auto foundTy = moore::IntType::getInt(getContext(), 1);
     auto op = moore::PlusArgsValueBIOp::create(
-        builder, loc, foundTy, resultType,
-        builder.getStringAttr(strLit->getValue()));
+        builder, loc, foundTy, resultType, builder.getStringAttr(*format));
 
     // The variable is only modified if a matching plusarg was found. See IEEE
     // 1800-2017 § 21.6 "Command line input".

@@ -1256,6 +1256,19 @@ function void PlusArgsBuiltins();
   rv = $value$plusargs("BAR=%d", val);
 endfunction
 
+// Plusarg names and formats may be constant expressions other than literals.
+// CHECK-LABEL: func.func private @PlusArgsConstantStrings(
+function void PlusArgsConstantStrings();
+  localparam string Name = "ucode";
+  bit rv;
+  string val;
+
+  // CHECK: moore.builtin.plusargs_test "ucode_trace" : i1
+  rv = $test$plusargs({Name, "_trace"});
+  // CHECK: moore.builtin.plusargs_value "ucode=%s" : i1, string
+  rv = $value$plusargs({Name, "=%s"}, val);
+endfunction
+
 // CHECK-LABEL: func.func private @FScanfIntegerSpecifiers(
 // CHECK-SAME:  [[FD:%[^ ,]+]]: !moore.i32
 function void FScanfIntegerSpecifiers(int fd);
