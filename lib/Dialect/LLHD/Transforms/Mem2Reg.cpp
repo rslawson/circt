@@ -1069,6 +1069,27 @@ void Promoter::promoteSlot() {
   lattice.reset();
 }
 
+/// Check whether a signal or any projection of it is potentially driven
+/// outside of a region. Users other than probes and projections are
+/// conservatively considered to be drives.
+static bool isDrivenOutside(Operation *signal, Region &region) {
+  SmallVector<Value> worklist = {signal->getResult(0)};
+  while (!worklist.empty()) {
+    auto value = worklist.pop_back_val();
+    for (auto *user : value.getUsers()) {
+      if (isa<ProbeOp>(user))
+        continue;
+      if (isProjection(user)) {
+        worklist.push_back(user->getResult(0));
+        continue;
+      }
+      if (!region.isAncestor(user->getParentRegion()))
+        return true;
+    }
+  }
+  return false;
+}
+
 /// Identify any promotable slots probed or driven under the current region.
 void Promoter::findPromotableSlots() {
   SmallPtrSet<Value, 8> seenSlots;
@@ -1109,6 +1130,15 @@ void Promoter::findPromotableSlots() {
     // which leaves delta projection drives without a reaching definition.
     if (node->hasProjection() && node->hasInRegionBlockingDrive(region) &&
         node->hasInRegionDeltaDrive(region))
+      continue;
+
+    // Don't promote slots that are driven through projections if the signal
+    // is also driven outside this region. Promotion turns the projected
+    // drives into drives of the entire slot, with the remaining bits taken
+    // from a probe of the slot. Such a drive would override concurrent drives
+    // of the remaining bits from other processes.
+    if (node->hasInRegionProjectedDrive(region) &&
+        isDrivenOutside(getRootSignal(node->op->getResult(0)), region))
       continue;
 
     // Mem2Reg may have to materialize a zero value for promoted slots. Skip
@@ -2209,6 +2239,67 @@ void Promoter::removeUnusedLocalSignal(SignalOp signalOp) {
 // Pass Infrastructure
 //===----------------------------------------------------------------------===//
 
+/// Merge equivalent projections in the region, such as two `llhd.sig.extract`
+/// ops selecting the same bits of a signal in different blocks. The promotion
+/// tree considers distinct projection ops as potentially overlapping, which
+/// would otherwise promote the entire projected signal to a slot. Drives of
+/// such a slot read, modify, and write back the entire signal, which loses
+/// concurrent drives of the remaining bits by other processes. Projections
+/// whose operands are all defined outside the region are equivalent across
+/// the entire region, so they are moved out of the region in front of its
+/// parent op, where they dominate all their uses. This is repeated until no
+/// more projections are merged, to also merge chains of projections.
+static void mergeEquivalentProjections(Region &region) {
+  Operation *parentOp = region.getParentOp();
+  DominanceInfo dom(parentOp->getParentOp());
+  auto isDefinedOutside = [&](Value value) {
+    return !region.isAncestor(value.getParentRegion()) &&
+           dom.properlyDominates(value, parentOp);
+  };
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+
+    // Group the projections whose operands are all defined outside of the
+    // region by their structural hash.
+    llvm::MapVector<llvm::hash_code, SmallVector<Operation *, 2>> buckets;
+    for (auto &block : region)
+      for (auto &op : block)
+        if (isProjection(&op) &&
+            llvm::all_of(op.getOperands(), isDefinedOutside))
+          buckets[OperationEquivalence::computeHash(
+                      &op, OperationEquivalence::directHashValue,
+                      OperationEquivalence::ignoreHashValue,
+                      OperationEquivalence::IgnoreLocations)]
+              .push_back(&op);
+
+    // Replace equivalent projections with a single one outside the region.
+    for (auto &[hash, ops] : buckets) {
+      for (unsigned i = 0; i < ops.size(); ++i) {
+        Operation *leader = ops[i];
+        if (!leader)
+          continue;
+        bool moved = false;
+        for (unsigned j = i + 1; j < ops.size(); ++j) {
+          if (!ops[j] ||
+              !OperationEquivalence::isEquivalentTo(
+                  leader, ops[j], OperationEquivalence::IgnoreLocations))
+            continue;
+          if (!moved) {
+            leader->moveBefore(parentOp);
+            moved = true;
+          }
+          ops[j]->replaceAllUsesWith(leader);
+          ops[j]->erase();
+          ops[j] = nullptr;
+          changed = true;
+        }
+      }
+    }
+  }
+}
+
 namespace {
 struct Mem2RegPass : public llhd::impl::Mem2RegPassBase<Mem2RegPass> {
   void runOnOperation() override;
@@ -2226,6 +2317,10 @@ void Mem2RegPass::runOnOperation() {
     }
     return WalkResult::advance();
   });
+  // Merge equivalent projections in all regions first, such that the promotion
+  // of one region does not see duplicate projections in the other regions.
+  for (auto *region : regions)
+    mergeEquivalentProjections(*region);
   for (auto *region : regions)
     if (failed(Promoter(*region).promote()))
       return signalPassFailure();
