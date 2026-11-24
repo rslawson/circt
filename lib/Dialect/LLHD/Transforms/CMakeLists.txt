@@ -22,6 +22,7 @@ add_circt_dialect_library(CIRCTLLHDTransforms
   CIRCTHW
   CIRCTLLHD
   CIRCTSeq
+  CIRCTSim
   MLIRAnalysis
   MLIRArithDialect
   MLIRControlFlowDialect

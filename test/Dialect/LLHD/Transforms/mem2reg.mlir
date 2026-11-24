@@ -957,6 +957,28 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
   }
 }
 
+// Signals of dynamic strings are promoted, with the empty string as the value
+// on paths without a drive.
+// CHECK-LABEL: @DynamicStringSlot
+hw.module @DynamicStringSlot(in %u: !sim.dstring, in %q: i1) {
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.sig
+    // CHECK: [[EMPTY:%.+]] = sim.string.literal ""
+    // CHECK: [[MUX:%.+]] = comb.mux %q, %u, [[EMPTY]]
+    // CHECK: call @use_dstring([[MUX]])
+    %0 = sim.string.literal ""
+    %s = llhd.sig %0 : <!sim.dstring>
+    %1 = llhd.prb %s : !sim.dstring
+    %2 = comb.mux %q, %u, %1 : !sim.dstring
+    llhd.assign %s, %2 : !sim.dstring
+    %3 = llhd.prb %s : !sim.dstring
+    func.call @use_dstring(%3) : (!sim.dstring) -> ()
+    llhd.halt
+  }
+}
+
+func.func private @use_dstring(%arg0: !sim.dstring)
 func.func private @use_i8(%arg0: i8)
 func.func private @use_i32(%arg0: i32)
 func.func private @use_i42(%arg0: i42)

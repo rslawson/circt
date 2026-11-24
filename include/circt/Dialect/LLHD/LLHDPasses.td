@@ -58,6 +58,7 @@ def Mem2RegPass : Pass<"llhd-mem2reg"> {
     "comb::CombDialect",
     "hw::HWDialect",
     "mlir::cf::ControlFlowDialect",
+    "sim::SimDialect",
   ];
 }
 
