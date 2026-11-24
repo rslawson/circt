@@ -893,3 +893,15 @@ hw.module @ForwardedReference() {
   }
   hw.output
 }
+
+// Clocked assertions with a simple property become processes that check the
+// property on every edge of the clock.
+// CHECK-LABEL: arc.coroutine.define @ClockedAssert.llhd.process
+// CHECK:         comb.xor
+// CHECK:         sim.proc.print
+// CHECK-LABEL: hw.module @ClockedAssert
+// CHECK-NOT:     verif.clocked_assert
+// CHECK:         arc.coroutine.instance @ClockedAssert.llhd.process
+hw.module @ClockedAssert(in %clk: i1, in %a: i1, in %en: i1) {
+  verif.clocked_assert %a if %en, posedge %clk : i1
+}

@@ -1035,6 +1035,72 @@ static void convertCombinationalWithSideEffects(llhd::CombinationalOp op) {
   op.erase();
 }
 
+/// Convert a clocked `verif.clocked_assert` or `verif.clocked_assume` op with
+/// an `i1` property into an `llhd.process` that checks the property with an
+/// immediate assertion on every edge of the clock. The process observes the
+/// values from before the edge for registers updated by the edge, since these
+/// only change one delta cycle later. See IEEE 1800-2017 § 16.14 "Concurrent
+/// assertions".
+static void convertClockedAssertion(Operation *op) {
+  auto property = op->getOperand(0);
+  if (!property.getType().isInteger(1))
+    return;
+  auto clock = op->getOperand(1);
+  Value enable = op->getNumOperands() > 2 ? op->getOperand(2) : Value{};
+  auto edge = op->getAttrOfType<verif::ClockEdgeAttr>("edge").getValue();
+  auto label = op->getAttrOfType<StringAttr>("label");
+  auto loc = op->getLoc();
+
+  // Create a process that waits for changes of the clock and passes the
+  // previous clock value to the block that checks for an edge.
+  OpBuilder builder(op);
+  auto processOp =
+      llhd::ProcessOp::create(builder, loc, TypeRange{}, ValueRange{});
+  auto *entryBlock = builder.createBlock(&processOp.getBody());
+  auto *waitBlock = builder.createBlock(&processOp.getBody());
+  auto *edgeBlock =
+      builder.createBlock(&processOp.getBody(), {}, builder.getI1Type(), loc);
+  auto *checkBlock = builder.createBlock(&processOp.getBody());
+
+  builder.setInsertionPointToEnd(entryBlock);
+  cf::BranchOp::create(builder, loc, waitBlock);
+
+  builder.setInsertionPointToEnd(waitBlock);
+  llhd::WaitOp::create(builder, loc, ValueRange{}, /*delay=*/Value{},
+                       ValueRange{clock}, ValueRange{clock}, edgeBlock);
+
+  builder.setInsertionPointToEnd(edgeBlock);
+  auto oldClock = edgeBlock->getArgument(0);
+  auto trueValue = hw::ConstantOp::create(builder, loc, builder.getI1Type(), 1);
+  Value trigger;
+  auto posedge = comb::AndOp::create(
+      builder, loc, comb::XorOp::create(builder, loc, oldClock, trueValue),
+      clock);
+  auto negedge =
+      comb::AndOp::create(builder, loc, oldClock,
+                          comb::XorOp::create(builder, loc, clock, trueValue));
+  switch (edge) {
+  case verif::ClockEdge::Pos:
+    trigger = posedge;
+    break;
+  case verif::ClockEdge::Neg:
+    trigger = negedge;
+    break;
+  case verif::ClockEdge::Both:
+    trigger = comb::OrOp::create(builder, loc, posedge, negedge);
+    break;
+  }
+  cf::CondBranchOp::create(builder, loc, trigger, checkBlock, waitBlock);
+
+  builder.setInsertionPointToEnd(checkBlock);
+  if (isa<verif::ClockedAssertOp>(op))
+    verif::AssertOp::create(builder, loc, property, enable, label);
+  else
+    verif::AssumeOp::create(builder, loc, property, enable, label);
+  cf::BranchOp::create(builder, loc, waitBlock);
+  op->erase();
+}
+
 void LowerProcessesPass::runOnOperation() {
   auto module = getOperation();
   auto &symbolTable = getAnalysis<SymbolTable>();
@@ -1043,6 +1109,14 @@ void LowerProcessesPass::runOnOperation() {
   module.walk([&](llhd::CombinationalOp op) { combOps.push_back(op); });
   for (auto op : combOps)
     convertCombinationalWithSideEffects(op);
+
+  SmallVector<Operation *> clockedAssertions;
+  module.walk([&](Operation *op) {
+    if (isa<verif::ClockedAssertOp, verif::ClockedAssumeOp>(op))
+      clockedAssertions.push_back(op);
+  });
+  for (auto *op : clockedAssertions)
+    convertClockedAssertion(op);
 
   SmallVector<Operation *> ops;
   module.walk([&](Operation *op) {
