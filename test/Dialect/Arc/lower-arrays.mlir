@@ -150,7 +150,7 @@ func.func @test_nested_array_get(%a: !hw.array<3x!hw.array<2xi32>>, %b: i2) -> !
 }
 
 // CHECK-LABEL: func.func @test_nested_array_create
-// CHECK-SAME: (%[[ARG0:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG1:.*]]: !arc.arrayref<2xi32>, %[[ARG2:.*]]: !arc.arrayref<2xi32>, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
+// CHECK-SAME: (%[[ARG1:.*]]: !arc.arrayref<2xi32>, %[[ARG2:.*]]: !arc.arrayref<2xi32>, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
 // CHECK-NEXT: %[[TO0:.*]] = arc.arrayref.to_array %[[ARG3]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
 // CHECK-NEXT: %[[TO1:.*]] = arc.arrayref.to_array %[[ARG2]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
 // CHECK-NEXT: %[[TO2:.*]] = arc.arrayref.to_array %[[ARG1]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
@@ -162,7 +162,7 @@ func.func @test_nested_array_create(%a: !hw.array<2xi32>, %b: !hw.array<2xi32>, 
 }
 
 // CHECK-LABEL: func.func @test_nested_array_inject
-// CHECK-SAME: (%[[ARG0:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG1:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG2:.*]]: i2, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
+// CHECK-SAME: (%[[ARG1:.*]]: !hw.array<3xarray<2xi32>>, %[[ARG2:.*]]: i2, %[[ARG3:.*]]: !arc.arrayref<2xi32>) -> !hw.array<3xarray<2xi32>>
 // CHECK-NEXT: %[[TO:.*]] = arc.arrayref.to_array %[[ARG3]] : (!arc.arrayref<2xi32>) -> !hw.array<2xi32>
 // CHECK-NEXT: %[[INJ:.*]] = hw.array_inject %[[ARG1]][%[[ARG2]]], %[[TO]] : !hw.array<3xarray<2xi32>>, i2
 // CHECK-NEXT: return %[[INJ]] : !hw.array<3xarray<2xi32>>
@@ -226,4 +226,20 @@ func.func @ReadMem(%mem: !hw.array<4xi8>, %name: !sim.dstring) -> !hw.array<4xi8
   // CHECK: return [[COPY]]
   %0 = sim.sv.readmem %name, %mem {isBinary = true, dimDescending = array<i1: true>, dimLows = array<i64: 2>} : !hw.array<4xi8>
   return %0 : !hw.array<4xi8>
+}
+
+// Nested arrays remain arrays, so functions return them by value rather than
+// through an additional argument.
+// CHECK-LABEL: func.func @test_nested_array_result(%arg0: !hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>>
+// CHECK-NEXT:    return %arg0
+func.func @test_nested_array_result(%a: !hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>> {
+  return %a : !hw.array<2xarray<2xi8>>
+}
+
+// CHECK-LABEL: func.func @test_nested_array_call(%arg0: !hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>>
+// CHECK-NEXT:    [[R:%.+]] = call @test_nested_array_result(%arg0) : (!hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>>
+// CHECK-NEXT:    return [[R]]
+func.func @test_nested_array_call(%a: !hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>> {
+  %0 = func.call @test_nested_array_result(%a) : (!hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>>
+  return %0 : !hw.array<2xarray<2xi8>>
 }
