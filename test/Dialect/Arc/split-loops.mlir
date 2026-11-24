@@ -260,3 +260,39 @@ arc.coroutine.define @FeedbackCoroutine(%arg0: i4) -> (i4, i1, i64) {
 ^bb1(%arg1: i4):
   arc.coroutine.halt %arg1, %mask, %never : i4, i1, i64
 }
+
+// A loop through different bits of the same value: @ConcatArc concatenates a
+// register and the output of @MuxArc, and @HiArc only uses the register bits.
+// The concatenation becomes separate results, the argument of @HiArc is
+// narrowed to the bits it uses, and the extraction of the concatenation folds
+// at the call site. This is what XuanTie-C906 does with `pcgen_btb_ifpc`.
+// CHECK-LABEL: hw.module @LoopThroughBits(
+hw.module @LoopThroughBits(in %clock: !seq.clock, in %a: i8, in %c: i1, out x: i16) {
+  // CHECK-NEXT: [[R:%.+]] = seq.compreg %a
+  // CHECK-NEXT: arc.call @ConcatArc([[R]], [[M:%.+]]) : (i8, i8) -> ()
+  // CHECK-NEXT: [[X:%.+]] = comb.concat [[R]], [[M]] : i8, i8
+  // CHECK-NEXT: [[HI:%.+]] = arc.call @HiArc([[R]]) : (i8) -> i8
+  // CHECK-NEXT: [[M]] = arc.call @MuxArc(%c, [[HI]], %a)
+  // CHECK-NEXT: hw.output [[X]]
+  %r = seq.compreg %a, %clock : i8
+  %0 = arc.call @ConcatArc(%r, %m) : (i8, i8) -> i16
+  %1 = arc.call @HiArc(%0) : (i16) -> i8
+  %m = arc.call @MuxArc(%c, %1, %a) : (i1, i8, i8) -> i8
+  hw.output %0 : i16
+}
+// CHECK-LABEL: arc.define @HiArc(%arg0: i8) -> i8
+// CHECK-NEXT:    [[TMP:%.+]] = comb.xor %arg0, %arg0
+// CHECK-NEXT:    arc.output [[TMP]]
+arc.define @ConcatArc(%arg0: i8, %arg1: i8) -> i16 {
+  %0 = comb.concat %arg0, %arg1 : i8, i8
+  arc.output %0 : i16
+}
+arc.define @HiArc(%arg0: i16) -> i8 {
+  %0 = comb.extract %arg0 from 8 : (i16) -> i8
+  %1 = comb.xor %0, %0 : i8
+  arc.output %1 : i8
+}
+arc.define @MuxArc(%arg0: i1, %arg1: i8, %arg2: i8) -> i8 {
+  %0 = comb.mux %arg0, %arg1, %arg2 : i8
+  arc.output %0 : i8
+}

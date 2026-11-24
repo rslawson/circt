@@ -8,11 +8,13 @@
 
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/Sim/SimOps.h"
 #include "circt/Support/Namespace.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/Debug.h"
 
@@ -185,19 +187,55 @@ Split &Splitter::getSplit(const APInt &color) {
 namespace {
 struct SplitLoopsPass : public arc::impl::SplitLoopsBase<SplitLoopsPass> {
   void runOnOperation() override;
+  LogicalResult splitArcs();
   void splitArc(Namespace &arcNamespace, DefineOp defOp,
                 ArrayRef<CallOpInterface> arcUses);
   void replaceArcUse(CallOpInterface arcUse, ArrayRef<DefineOp> splitDefs,
                      ArrayRef<Split *> splits, ArrayRef<ImportedValue> outputs);
-  LogicalResult ensureNoLoops();
+  bool refineArcs();
+  bool refineArc(DefineOp defOp, ArrayRef<CallOp> calls);
+  void simplifyCallSites();
+  LogicalResult ensureNoLoops(bool emitDiagnostics = true);
 
   DenseSet<mlir::CallOpInterface> allArcUses;
+  /// The extractions and concatenations created at call sites by `refineArc`.
+  SmallVector<Operation *> callSiteOps;
 };
 } // namespace
 
 void SplitLoopsPass::runOnOperation() {
-  auto module = getOperation();
   allArcUses.clear();
+  if (failed(splitArcs()))
+    return signalPassFailure();
+
+  // Splitting arcs by their results may not be enough to break all loops. A
+  // loop may also pass through different bits of the same value, for example
+  // if an arc computes a concatenation of an input-dependent value and a
+  // register, and another arc only uses the register bits of it. Expose these
+  // bits as separate arc results and arguments, simplify the extractions and
+  // concatenations between the arcs, and split again.
+  if (succeeded(ensureNoLoops(/*emitDiagnostics=*/false))) {
+    // Also check for loops through arcs which were not split.
+    getOperation().walk([&](CallOp callOp) { allArcUses.insert(callOp); });
+    if (succeeded(ensureNoLoops(/*emitDiagnostics=*/false)))
+      return;
+  }
+  if (refineArcs()) {
+    simplifyCallSites();
+    // Check all arc uses, since the simplification may have removed some.
+    allArcUses.clear();
+    getOperation().walk([&](CallOp callOp) { allArcUses.insert(callOp); });
+    if (failed(splitArcs()))
+      return signalPassFailure();
+  }
+
+  // Ensure that there are no loops through arcs remaining.
+  if (failed(ensureNoLoops()))
+    return signalPassFailure();
+}
+
+LogicalResult SplitLoopsPass::splitArcs() {
+  auto module = getOperation();
 
   // Collect all arc definitions.
   Namespace arcNamespace;
@@ -236,7 +274,7 @@ void SplitLoopsPass::runOnOperation() {
   });
 
   if (result.wasInterrupted())
-    return signalPassFailure();
+    return failure();
 
   // Split all arcs with more than one result.
   // TODO: This is ugly and we should only split arcs that are truly involved in
@@ -244,10 +282,151 @@ void SplitLoopsPass::runOnOperation() {
   // non-trivial and needs a dedicated implementation effort.
   for (auto defOp : arcsToSplit)
     splitArc(arcNamespace, defOp, arcUses[defOp]);
+  return success();
+}
 
-  // Ensure that there are no loops through arcs remaining.
-  if (failed(ensureNoLoops()))
-    return signalPassFailure();
+/// Refine all arcs that are only used by `arc.call` ops. Returns true if any
+/// arc was changed.
+bool SplitLoopsPass::refineArcs() {
+  auto module = getOperation();
+  DenseMap<StringAttr, DefineOp> arcDefs;
+  for (auto arcDef : module.getOps<DefineOp>())
+    arcDefs[arcDef.getSymNameAttr()] = arcDef;
+
+  // Collect the calls of each arc. Arcs used by anything other than an
+  // `arc.call` are left untouched.
+  MapVector<DefineOp, SmallVector<CallOp>> calls;
+  DenseSet<DefineOp> otherUses;
+  module.walk([&](CallOpInterface callOp) {
+    auto refSym = dyn_cast<SymbolRefAttr>(callOp.getCallableForCallee());
+    if (!refSym)
+      return;
+    auto defOp = arcDefs.lookup(refSym.getLeafReference());
+    if (!defOp)
+      return;
+    if (auto call = dyn_cast<CallOp>(callOp.getOperation()))
+      calls[defOp].push_back(call);
+    else
+      otherUses.insert(defOp);
+  });
+
+  bool changed = false;
+  for (auto &[defOp, defCalls] : calls)
+    if (!otherUses.contains(defOp))
+      changed |= refineArc(defOp, defCalls);
+  return changed;
+}
+
+/// Expose the operands of `comb.concat` results of an arc as separate results,
+/// and narrow arguments that are only used through `comb.extract` ops to the
+/// bits that are actually used. Concatenations and extractions are created at
+/// the call sites instead, where they can be simplified across arcs. Returns
+/// true if the arc was changed.
+bool SplitLoopsPass::refineArc(DefineOp defOp, ArrayRef<CallOp> calls) {
+  auto *block = &defOp.getBodyBlock();
+  auto *terminator = block->getTerminator();
+
+  // Determine which results are concatenations to be split up.
+  SmallVector<Value> newOutputs;
+  SmallVector<std::pair<unsigned, unsigned>> resultRanges;
+  bool splitResults = false;
+  for (auto output : terminator->getOperands()) {
+    auto concatOp = output.getDefiningOp<comb::ConcatOp>();
+    if (concatOp && concatOp.getNumOperands() > 1) {
+      resultRanges.push_back({newOutputs.size(), concatOp.getNumOperands()});
+      llvm::append_range(newOutputs, concatOp.getOperands());
+      splitResults = true;
+    } else {
+      resultRanges.push_back({newOutputs.size(), 1});
+      newOutputs.push_back(output);
+    }
+  }
+
+  // Determine which arguments are only used through extractions of a smaller
+  // range of bits.
+  SmallVector<std::pair<unsigned, unsigned>> argRanges;
+  bool narrowArgs = false;
+  for (auto arg : block->getArguments()) {
+    auto type = dyn_cast<IntegerType>(arg.getType());
+    unsigned lo = 0, hi = type ? type.getWidth() : 0;
+    if (type && !arg.use_empty() &&
+        llvm::all_of(arg.getUsers(),
+                     [](auto *user) { return isa<comb::ExtractOp>(user); })) {
+      lo = hi;
+      hi = 0;
+      for (auto *user : arg.getUsers()) {
+        auto extractOp = cast<comb::ExtractOp>(user);
+        lo = std::min(lo, extractOp.getLowBit());
+        hi = std::max(hi, extractOp.getLowBit() +
+                              extractOp.getType().getIntOrFloatBitWidth());
+      }
+      narrowArgs |= lo != 0 || hi != type.getWidth();
+    }
+    argRanges.push_back({lo, hi - lo});
+  }
+
+  if (!splitResults && !narrowArgs)
+    return false;
+  LLVM_DEBUG(llvm::dbgs() << "Refining arc " << defOp.getSymNameAttr() << "\n");
+
+  // Update the arc definition. Update the outputs first, such that they are
+  // updated when narrowing the arguments replaces extractions.
+  terminator->setOperands(newOutputs);
+  for (auto [arg, range] : llvm::zip(block->getArguments(), argRanges)) {
+    auto type = dyn_cast<IntegerType>(arg.getType());
+    if (!type || (range.first == 0 && range.second == type.getWidth()))
+      continue;
+    arg.setType(IntegerType::get(type.getContext(), range.second));
+    for (auto *user : llvm::make_early_inc_range(arg.getUsers())) {
+      auto extractOp = cast<comb::ExtractOp>(user);
+      if (extractOp.getType() == arg.getType()) {
+        extractOp.replaceAllUsesWith(arg);
+        extractOp.erase();
+        continue;
+      }
+      OpBuilder builder(extractOp);
+      auto newExtract = comb::ExtractOp::create(
+          builder, extractOp.getLoc(), extractOp.getType(), arg,
+          extractOp.getLowBit() - range.first);
+      extractOp.replaceAllUsesWith(newExtract.getResult());
+      extractOp.erase();
+    }
+  }
+  defOp.setFunctionType(FunctionType::get(defOp.getContext(),
+                                          block->getArgumentTypes(),
+                                          terminator->getOperandTypes()));
+
+  // Update the calls.
+  for (auto callOp : calls) {
+    ImplicitLocOpBuilder builder(callOp.getLoc(), callOp);
+    SmallVector<Value> operands;
+    for (auto [operand, range, arg] :
+         llvm::zip(callOp.getInputs(), argRanges, block->getArguments())) {
+      if (operand.getType() == arg.getType())
+        operands.push_back(operand);
+      else {
+        auto extractOp = comb::ExtractOp::create(builder, arg.getType(),
+                                                 operand, range.first);
+        callSiteOps.push_back(extractOp);
+        operands.push_back(extractOp);
+      }
+    }
+    auto newCall = CallOp::create(builder, defOp, operands);
+    for (auto [result, range] : llvm::zip(callOp.getResults(), resultRanges)) {
+      auto newResults = newCall.getResults().slice(range.first, range.second);
+      if (range.second == 1)
+        result.replaceAllUsesWith(newResults[0]);
+      else {
+        auto concatOp = comb::ConcatOp::create(builder, newResults);
+        callSiteOps.push_back(concatOp);
+        result.replaceAllUsesWith(concatOp.getResult());
+      }
+    }
+    if (allArcUses.erase(callOp))
+      allArcUses.insert(newCall);
+    callOp.erase();
+  }
+  return true;
 }
 
 /// Split a single arc into a separate arc for each result.
@@ -383,8 +562,29 @@ void SplitLoopsPass::replaceArcUse(CallOpInterface arcUse,
   arcUse.erase();
 }
 
+/// Simplify the extractions and concatenations created at the call sites of
+/// refined arcs, together with the extractions using the concatenations. Only
+/// these ops are rewritten, to leave the rest of the IR untouched.
+void SplitLoopsPass::simplifyCallSites() {
+  SetVector<Operation *> ops;
+  for (auto *op : callSiteOps) {
+    ops.insert(op);
+    if (isa<comb::ConcatOp>(op))
+      for (auto *user : op->getUsers())
+        if (isa<comb::ExtractOp>(user))
+          ops.insert(user);
+  }
+  callSiteOps.clear();
+  RewritePatternSet patterns(&getContext());
+  comb::ConcatOp::getCanonicalizationPatterns(patterns, &getContext());
+  comb::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
+  mlir::GreedyRewriteConfig config;
+  config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
+  (void)applyOpPatternsGreedily(ops.getArrayRef(), std::move(patterns), config);
+}
+
 /// Check that there are no more zero-latency loops through arcs.
-LogicalResult SplitLoopsPass::ensureNoLoops() {
+LogicalResult SplitLoopsPass::ensureNoLoops(bool emitDiagnostics) {
   SmallVector<std::pair<Operation *, unsigned>, 0> worklist;
   DenseSet<Operation *> finished;
   DenseSet<Operation *> seen;
@@ -418,6 +618,8 @@ LogicalResult SplitLoopsPass::ensureNoLoops() {
       if (isa<CoroutineInstanceOp>(def))
         continue;
       if (!seen.insert(def).second) {
+        if (!emitDiagnostics)
+          return failure();
         auto d = def->emitError(
             "loop splitting did not eliminate all loops; loop detected");
         for (auto [op, idx] : llvm::reverse(worklist)) {
