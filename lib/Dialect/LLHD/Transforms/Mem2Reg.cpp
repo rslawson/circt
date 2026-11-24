@@ -12,6 +12,7 @@
 #include "circt/Dialect/HW/HWTypes.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
+#include "circt/Dialect/Sim/SimOps.h"
 #include "circt/Support/UnusedOpPruner.h"
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -205,11 +206,16 @@ static std::optional<unsigned> getPromotableSlotBitWidth(Type type) {
 }
 
 static bool isPromotableSlotType(Type type) {
+  // Dynamic strings have the empty string as their default value.
+  if (isa<sim::DynamicStringType>(type))
+    return true;
   auto bitWidth = getPromotableSlotBitWidth(type);
   return bitWidth && *bitWidth <= IntegerType::kMaxWidth;
 }
 
 static Value createZeroValue(OpBuilder &builder, Location loc, Type type) {
+  if (isa<sim::DynamicStringType>(type))
+    return sim::StringConstantOp::create(builder, loc, type, "");
   if (isa<FloatType>(type))
     return arith::ConstantOp::create(builder, loc, builder.getZeroAttr(type));
 
