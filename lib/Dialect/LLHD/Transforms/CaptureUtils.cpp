@@ -35,6 +35,11 @@ void llhd::captureAcrossWait(Value value, ArrayRef<WaitOp> waitOps,
     if (defOp->hasTrait<OpTrait::ConstantLike>())
       return;
 
+  // References to global signals always refer to the same signal and do not
+  // change across a wait either.
+  if (value.getDefiningOp<GetGlobalSignalOp>())
+    return;
+
   SmallVector<WaitOp> capturedWaitOps;
   for (auto waitOp : waitOps) {
     auto *waitBlock = waitOp->getBlock();
