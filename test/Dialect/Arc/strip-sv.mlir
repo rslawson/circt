@@ -90,3 +90,22 @@ hw.module @AsyncReset(in %clk : !seq.clock, in %clk2 : !seq.clock, in %rst : i1,
   // CHECK: hw.output [[XOUT]], [[YOUT]], [[ZOUT]]
   hw.output %x, %y, %z : i8, i8, i8
 }
+
+// A reset that only assigns some bits of a register keeps the other bits. The
+// override computes the reset value from the register itself rather than from
+// the overridden value, which would form a combinational loop.
+// CHECK-LABEL: hw.module @AsyncResetKeepsBits
+hw.module @AsyncResetKeepsBits(in %clk : !seq.clock, in %rst : i1, in %a : i8, out x : i8) {
+  %c0_i4 = hw.constant 0 : i4
+  // CHECK-DAG: [[X:%.+]] = seq.compreg %a, %clk reset %rst, [[RSTVAL:%.+]] : i8
+  // CHECK-DAG: [[RSTVAL]] = comb.concat %c0_i4, [[LO:%.+]] : i4, i4
+  // CHECK-DAG: [[LO]] = comb.extract [[XOUT:%.+]] from 0 : (i8) -> i4
+  // CHECK-DAG: [[RAWLO:%.+]] = comb.extract [[X]] from 0 : (i8) -> i4
+  // CHECK-DAG: [[RAWRSTVAL:%.+]] = comb.concat %c0_i4, [[RAWLO]] : i4, i4
+  // CHECK-DAG: [[XOUT]] = comb.mux {{%.+}}, [[RAWRSTVAL]], [[X]] : i8
+  %0 = comb.extract %x from 0 : (i8) -> i4
+  %1 = comb.concat %c0_i4, %0 : i4, i4
+  %x = seq.firreg %a clock %clk reset async %rst, %1 : i8
+  // CHECK: hw.output [[XOUT]]
+  hw.output %x : i8
+}

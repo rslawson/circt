@@ -47,6 +47,45 @@ struct StripSVPass : public arc::impl::StripSVBase<StripSVPass> {
 };
 } // namespace
 
+/// Return `value` with all uses of `from` in its combinational fan-in cone
+/// replaced with `to`. Ops in the cone that depend on `from` are cloned, and
+/// all other ops are reused.
+static Value replaceInCombCone(OpBuilder &builder, Value value, Value from,
+                               Value to) {
+  DenseMap<Value, Value> mapping;
+  DenseSet<Operation *> visiting;
+  std::function<Value(Value)> replace = [&](Value value) -> Value {
+    if (value == from)
+      return to;
+    if (auto it = mapping.find(value); it != mapping.end())
+      return it->second;
+    auto *op = value.getDefiningOp();
+    if (!op ||
+        !isa_and_nonnull<comb::CombDialect, hw::HWDialect>(op->getDialect()) ||
+        op->getNumRegions() != 0 || !visiting.insert(op).second)
+      return value;
+    SmallVector<Value> operands;
+    bool changed = false;
+    for (auto operand : op->getOperands()) {
+      operands.push_back(replace(operand));
+      changed |= operands.back() != operand;
+    }
+    visiting.erase(op);
+    Value result = value;
+    if (changed) {
+      auto *clonedOp = builder.clone(*op);
+      clonedOp->setOperands(operands);
+      for (auto [oldResult, newResult] :
+           llvm::zip(op->getResults(), clonedOp->getResults()))
+        mapping[oldResult] = newResult;
+      result = mapping[value];
+    }
+    mapping.insert({value, result});
+    return result;
+  };
+  return replace(value);
+}
+
 /// Get a condition that indicates whether a register clocked by `clock` with
 /// the asynchronous reset `reset` should be forced to its reset value. This is
 /// the case after an assertion of the reset until the next clock edge.
@@ -236,8 +275,14 @@ void StripSVPass::runOnOperation() {
         if (reg.getIsAsync() && !asyncResetsAsSync) {
           auto override = getAsyncResetOverride(builder, reg.getLoc(),
                                                 reg.getClk(), reg.getReset());
+          // The reset value may keep some bits of the register, if the reset
+          // only assigns some of its bits. Compute it from the register
+          // itself rather than from the overridden value, which would form a
+          // combinational loop.
+          auto resetValue = replaceInCombCone(builder, reg.getResetValue(),
+                                              reg.getResult(), compReg);
           compReg = comb::MuxOp::create(builder, reg.getLoc(), override,
-                                        reg.getResetValue(), compReg);
+                                        resetValue, compReg);
         }
         reg.replaceAllUsesWith(compReg);
         opsToDelete.push_back(reg);
