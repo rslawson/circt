@@ -229,3 +229,57 @@ func.func @StateI0(%a: !arc.state<i0>, %b: !arc.state<i32>) {
   arc.state_write %b = %1 : <i32>
   return
 }
+
+// The arguments of all blocks are converted, and branches forward the
+// converted operands, dropping i0 values.
+// CHECK-LABEL: func.func @BlockArgs(
+// CHECK-SAME:    [[S:%.+]]: !arc.state<i8>, [[C:%.+]]: i1, [[F:%.+]]: i2)
+// CHECK-NEXT:    cf.br ^[[BB1:.+]]([[S]] : !arc.state<i8>)
+// CHECK-NEXT:  ^[[BB1]]([[S1:%.+]]: !arc.state<i8>):
+// CHECK-NEXT:    cf.cond_br [[C]], ^[[BB2:.+]]([[S1]] : !arc.state<i8>), ^[[BB1]]([[S1]] : !arc.state<i8>)
+// CHECK-NEXT:  ^[[BB2]]([[S2:%.+]]: !arc.state<i8>):
+// CHECK-NEXT:    cf.switch [[F]] : i2, [
+// CHECK-NEXT:      default: ^[[BB1]]([[S2]] : !arc.state<i8>),
+// CHECK-NEXT:      1: ^[[BB3:.+]]([[S2]] : !arc.state<i8>)
+// CHECK-NEXT:    ]
+// CHECK-NEXT:  ^[[BB3]]([[S3:%.+]]: !arc.state<i8>):
+// CHECK-NEXT:    arc.state_read [[S3]]
+func.func @BlockArgs(%s: !arc.state<!hw.array<1xi8>>, %a: i0, %c: i1, %f: i2) -> i8 {
+  cf.br ^bb1(%s, %a : !arc.state<!hw.array<1xi8>>, i0)
+^bb1(%s1: !arc.state<!hw.array<1xi8>>, %a1: i0):
+  cf.cond_br %c, ^bb2(%s1, %a1 : !arc.state<!hw.array<1xi8>>, i0), ^bb1(%s1, %a1 : !arc.state<!hw.array<1xi8>>, i0)
+^bb2(%s2: !arc.state<!hw.array<1xi8>>, %a2: i0):
+  cf.switch %f : i2, [
+    default: ^bb1(%s2, %a2 : !arc.state<!hw.array<1xi8>>, i0),
+    1: ^bb3(%s2 : !arc.state<!hw.array<1xi8>>)
+  ]
+^bb3(%s3: !arc.state<!hw.array<1xi8>>):
+  %0 = arc.state_read %s3 : <!hw.array<1xi8>>
+  %1 = hw.array_get %0[%a] : !hw.array<1xi8>, i0
+  return %1 : i8
+}
+
+// Comparisons of i0 values are constant.
+// CHECK-LABEL: func.func @CompareI0()
+// CHECK-NEXT:    [[TRUE:%.+]] = hw.constant true
+// CHECK-NEXT:    [[FALSE:%.+]] = hw.constant false
+// CHECK-NEXT:    return [[TRUE]], [[FALSE]] : i1, i1
+func.func @CompareI0(%a: i0, %b: i0) -> (i1, i1) {
+  %0 = comb.icmp eq %a, %b : i0
+  %1 = comb.icmp ne %a, %b : i0
+  return %0, %1 : i1, i1
+}
+
+// Concatenations with single-element arrays become array creations.
+// CHECK-LABEL: func.func @ConcatSingleElementArray(
+// CHECK-SAME:    [[A:%.+]]: i8, [[B:%.+]]: !hw.array<2xi8>)
+// CHECK-DAG:     [[C0:%.+]] = hw.constant false
+// CHECK-DAG:     [[C1:%.+]] = hw.constant true
+// CHECK-DAG:     [[B1:%.+]] = hw.array_get [[B]][[[C1]]]
+// CHECK-DAG:     [[B0:%.+]] = hw.array_get [[B]][[[C0]]]
+// CHECK:         [[R:%.+]] = hw.array_create [[A]], [[B1]], [[B0]] : i8
+// CHECK-NEXT:    return [[R]]
+func.func @ConcatSingleElementArray(%a: !hw.array<1xi8>, %b: !hw.array<2xi8>) -> !hw.array<3xi8> {
+  %0 = hw.array_concat %a, %b : !hw.array<1xi8>, !hw.array<2xi8>
+  return %0 : !hw.array<3xi8>
+}
