@@ -296,3 +296,31 @@ arc.define @MuxArc(%arg0: i1, %arg1: i8, %arg2: i8) -> i8 {
   %0 = comb.mux %arg0, %arg1, %arg2 : i8
   arc.output %0 : i8
 }
+
+// A loop through different bits of a bitwise operation: @OrArc computes a
+// value whose upper bit only depends on %a, and @InvArc only uses that bit.
+// The result is split into the extracted bits, and the extractions are pushed
+// through the operation, which leaves the arguments as the bits.
+// CHECK-LABEL: hw.module @LoopThroughResultBits(
+hw.module @LoopThroughResultBits(in %a: i1, out x: i1) {
+  // CHECK-NEXT: arc.call @OrArc(%a, [[Y:%.+]]) : (i1, i1) -> ()
+  // CHECK-NEXT: [[Y]] = arc.call @InvArc(%a) : (i1) -> i1
+  // CHECK-NEXT: hw.output [[Y]]
+  %0 = arc.call @OrArc(%a, %y) : (i1, i1) -> i2
+  %1 = comb.extract %0 from 1 : (i2) -> i1
+  %y = arc.call @InvArc(%1) : (i1) -> i1
+  %2 = comb.extract %0 from 0 : (i2) -> i1
+  hw.output %2 : i1
+}
+arc.define @OrArc(%arg0: i1, %arg1: i1) -> i2 {
+  %false = hw.constant false
+  %0 = comb.concat %arg0, %false : i1, i1
+  %1 = comb.concat %false, %arg1 : i1, i1
+  %2 = comb.or %0, %1 : i2
+  arc.output %2 : i2
+}
+arc.define @InvArc(%arg0: i1) -> i1 {
+  %true = hw.constant true
+  %0 = comb.xor %arg0, %true : i1
+  arc.output %0 : i1
+}

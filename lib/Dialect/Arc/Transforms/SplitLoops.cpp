@@ -17,6 +17,7 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/Debug.h"
+#include <map>
 
 #define DEBUG_TYPE "arc-split-loops"
 
@@ -220,8 +221,14 @@ void SplitLoopsPass::runOnOperation() {
     if (succeeded(ensureNoLoops(/*emitDiagnostics=*/false)))
       return;
   }
-  if (refineArcs()) {
+  // Refining the results of an arc can expose arguments that are only used
+  // through extractions, so refine twice.
+  bool refined = false;
+  for (unsigned i = 0; i < 2 && refineArcs(); ++i) {
     simplifyCallSites();
+    refined = true;
+  }
+  if (refined) {
     // Check all arc uses, since the simplification may have removed some.
     allArcUses.clear();
     getOperation().walk([&](CallOp callOp) { allArcUses.insert(callOp); });
@@ -317,6 +324,44 @@ bool SplitLoopsPass::refineArcs() {
   return changed;
 }
 
+/// If result `resultIdx` of the calls of an arc is only used through
+/// extractions of disjoint bit ranges, return the pieces of the result covering
+/// these ranges and the gaps between them, as pairs of offset and width, most
+/// significant piece first. Otherwise return an empty list.
+static SmallVector<std::pair<unsigned, unsigned>>
+getExtractedPieces(Value output, unsigned resultIdx, ArrayRef<CallOp> calls) {
+  auto type = dyn_cast<IntegerType>(output.getType());
+  if (!type || type.getWidth() <= 1)
+    return {};
+  std::map<unsigned, unsigned> ranges;
+  for (auto callOp : calls) {
+    for (auto *user : callOp.getResult(resultIdx).getUsers()) {
+      auto extractOp = dyn_cast<comb::ExtractOp>(user);
+      if (!extractOp)
+        return {};
+      unsigned width = extractOp.getType().getIntOrFloatBitWidth();
+      auto [it, inserted] = ranges.insert({extractOp.getLowBit(), width});
+      if (!inserted && it->second != width)
+        return {};
+    }
+  }
+  // Check that the ranges are disjoint, and fill in the gaps.
+  SmallVector<std::pair<unsigned, unsigned>> pieces;
+  unsigned offset = 0;
+  for (auto [lo, width] : ranges) {
+    if (lo < offset)
+      return {};
+    if (lo > offset)
+      pieces.push_back({offset, lo - offset});
+    pieces.push_back({lo, width});
+    offset = lo + width;
+  }
+  if (offset < type.getWidth())
+    pieces.push_back({offset, type.getWidth() - offset});
+  std::reverse(pieces.begin(), pieces.end());
+  return pieces;
+}
+
 /// Expose the operands of `comb.concat` results of an arc as separate results,
 /// and narrow arguments that are only used through `comb.extract` ops to the
 /// bits that are actually used. Concatenations and extractions are created at
@@ -330,11 +375,28 @@ bool SplitLoopsPass::refineArc(DefineOp defOp, ArrayRef<CallOp> calls) {
   SmallVector<Value> newOutputs;
   SmallVector<std::pair<unsigned, unsigned>> resultRanges;
   bool splitResults = false;
-  for (auto output : terminator->getOperands()) {
+  for (auto [resultIdx, output] : llvm::enumerate(terminator->getOperands())) {
     auto concatOp = output.getDefiningOp<comb::ConcatOp>();
     if (concatOp && concatOp.getNumOperands() > 1) {
       resultRanges.push_back({newOutputs.size(), concatOp.getNumOperands()});
       llvm::append_range(newOutputs, concatOp.getOperands());
+      splitResults = true;
+      continue;
+    }
+
+    // Split results that are only used through extractions of disjoint bit
+    // ranges at the call sites into these ranges.
+    auto pieces = getExtractedPieces(output, resultIdx, calls);
+    if (pieces.size() > 1) {
+      resultRanges.push_back({newOutputs.size(), pieces.size()});
+      OpBuilder builder(terminator);
+      for (auto [lo, width] : pieces) {
+        auto extractOp =
+            comb::ExtractOp::create(builder, output.getLoc(),
+                                    builder.getIntegerType(width), output, lo);
+        callSiteOps.push_back(extractOp);
+        newOutputs.push_back(extractOp);
+      }
       splitResults = true;
     } else {
       resultRanges.push_back({newOutputs.size(), 1});
@@ -562,6 +624,39 @@ void SplitLoopsPass::replaceArcUse(CallOpInterface arcUse,
   arcUse.erase();
 }
 
+namespace {
+/// Push an extraction through a bitwise operation or a multiplexer, such that
+/// only the extracted bits of its operands are used:
+/// `extract(or(a, b))` -> `or(extract(a), extract(b))`.
+struct PushExtractDown : public OpRewritePattern<comb::ExtractOp> {
+  using OpRewritePattern::OpRewritePattern;
+  LogicalResult matchAndRewrite(comb::ExtractOp op,
+                                PatternRewriter &rewriter) const override {
+    auto *inputOp = op.getInput().getDefiningOp();
+    if (!inputOp ||
+        !isa<comb::AndOp, comb::OrOp, comb::XorOp, comb::MuxOp>(inputOp))
+      return failure();
+    auto extract = [&](Value value) -> Value {
+      return comb::ExtractOp::create(rewriter, op.getLoc(), op.getType(), value,
+                                     op.getLowBit());
+    };
+    if (auto muxOp = dyn_cast<comb::MuxOp>(inputOp)) {
+      rewriter.replaceOpWithNewOp<comb::MuxOp>(
+          op, muxOp.getCond(), extract(muxOp.getTrueValue()),
+          extract(muxOp.getFalseValue()), muxOp.getTwoState());
+      return success();
+    }
+    SmallVector<Value> operands;
+    for (auto operand : inputOp->getOperands())
+      operands.push_back(extract(operand));
+    OperationState state(op.getLoc(), inputOp->getName(), operands,
+                         op.getType(), inputOp->getAttrs());
+    rewriter.replaceOp(op, rewriter.create(state)->getResults());
+    return success();
+  }
+};
+} // namespace
+
 /// Simplify the extractions and concatenations created at the call sites of
 /// refined arcs, together with the extractions using the concatenations. Only
 /// these ops are rewritten, to leave the rest of the IR untouched.
@@ -578,6 +673,7 @@ void SplitLoopsPass::simplifyCallSites() {
   RewritePatternSet patterns(&getContext());
   comb::ConcatOp::getCanonicalizationPatterns(patterns, &getContext());
   comb::ExtractOp::getCanonicalizationPatterns(patterns, &getContext());
+  patterns.add<PushExtractDown>(&getContext());
   mlir::GreedyRewriteConfig config;
   config.setStrictness(mlir::GreedyRewriteStrictness::ExistingAndNewOps);
   (void)applyOpPatternsGreedily(ops.getArrayRef(), std::move(patterns), config);
