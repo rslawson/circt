@@ -1038,11 +1038,42 @@ hw.module @NoPromotionOfProjectedDrivesWithOtherDrivers(in %u: i4) {
     // CHECK-NEXT: [[LO:%.+]] = llhd.sig.extract %a from %c0_i3
     // CHECK-NEXT: [[TMP:%.+]] = comb.extract [[A]] from 0
     // CHECK-NEXT: llhd.drv [[LO]], [[TMP]] after
+    // CHECK-NEXT: call @use_i8([[A]])
     // CHECK-NEXT: llhd.halt
     %1 = llhd.prb %a : i8
     %2 = llhd.sig.extract %a from %c0_i3 : <i8> -> <i4>
     %3 = comb.extract %1 from 0 : (i8) -> i4
     llhd.drv %2, %3 after %delta : i4
+    func.call @use_i8(%1) : (i8) -> ()
+    llhd.halt
+  }
+}
+
+// Probes whose result is only used by `comb.extract` ops are narrowed to
+// probes of projections. The process then only probes and drives the bits
+// `[3:0]` of `%a`, which are promoted on their own without overriding the
+// drive of the other bits.
+// CHECK-LABEL: @NarrowProbes
+hw.module @NarrowProbes(in %u: i4, in %q: i1) {
+  %delta = llhd.constant_time <0ns, 1d>
+  %c0_i3 = hw.constant 0 : i3
+  %c4_i3 = hw.constant 4 : i3
+  %c0_i8 = hw.constant 0 : i8
+  %a = llhd.sig %c0_i8 : <i8>
+  %0 = llhd.sig.extract %a from %c4_i3 : <i8> -> <i4>
+  llhd.drv %0, %u after %delta : i4
+  // CHECK: [[LO:%.+]] = llhd.sig.extract %a from %c0_i3
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: [[P:%.+]] = llhd.prb [[LO]]
+    // CHECK-NEXT: [[MUX:%.+]] = comb.mux %q, %u, [[P]]
+    // CHECK: llhd.drv [[LO]], [[MUX]] after
+    // CHECK-NEXT: llhd.halt
+    %1 = llhd.prb %a : i8
+    %2 = comb.extract %1 from 0 : (i8) -> i4
+    %3 = llhd.sig.extract %a from %c0_i3 : <i8> -> <i4>
+    llhd.drv %3, %2 after %delta : i4
+    llhd.drv %3, %u after %delta if %q : i4
     llhd.halt
   }
 }
