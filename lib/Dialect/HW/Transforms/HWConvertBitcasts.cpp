@@ -34,7 +34,10 @@ struct HWConvertBitcastsPass
 
   void runOnOperation() override;
   static bool isTypeSupported(Type ty);
+  static std::optional<UnionType::FieldInfo>
+  getFullWidthUnionField(UnionType unionTy);
   LogicalResult convertBitcastOp(OpBuilder builder, BitcastOp bitcastOp);
+  void canonicalizeUnionAccess(OpBuilder builder, Operation *op);
 };
 } // namespace
 
@@ -52,9 +55,27 @@ bool HWConvertBitcastsPass::isTypeSupported(Type ty) {
                         [](StructType::FieldInfo field) {
                           return isTypeSupported(field.type);
                         });
-  // TODO: Add support for: union, packed array, enum
+  // Unions are supported if they have a field that covers all of their bits.
+  if (auto unionTy = hw::type_dyn_cast<hw::UnionType>(ty))
+    return getFullWidthUnionField(unionTy).has_value();
+  // TODO: Add support for: packed array, enum
   return false;
 }
+
+/// Return the first field of a union that starts at offset zero and covers
+/// all bits of the union, if it has a supported type. All fields of a packed
+/// SystemVerilog union have the same width.
+// NOLINTBEGIN(misc-no-recursion)
+std::optional<UnionType::FieldInfo>
+HWConvertBitcastsPass::getFullWidthUnionField(UnionType unionTy) {
+  auto width = getBitWidth(unionTy);
+  for (auto field : unionTy.getElements())
+    if (field.offset == 0 && getBitWidth(field.type) == width &&
+        isTypeSupported(field.type))
+      return field;
+  return std::nullopt;
+}
+// NOLINTEND(misc-no-recursion)
 
 // Collect integer fields of aggregates for concatenation
 // NOLINTNEXTLINE(misc-no-recursion)
@@ -107,6 +128,17 @@ static void collectIntegersRecursively(OpBuilder builder, Location loc,
     auto explodeOp = StructExplodeOp::create(builder, loc, inputVal);
     for (auto elt : explodeOp.getResults())
       collectIntegersRecursively(builder, loc, elt, accumulator);
+    return;
+  }
+
+  // Union Type: Reinterpret as the field covering all bits
+  if (auto unionTy = dyn_cast<UnionType>(inputVal.getType())) {
+    auto field = HWConvertBitcastsPass::getFullWidthUnionField(unionTy);
+    assert(field && "Unsupported union type");
+    auto extractOp =
+        UnionExtractOp::create(builder, loc, inputVal, field->name);
+    collectIntegersRecursively(builder, loc, extractOp.getResult(),
+                               accumulator);
     return;
   }
 
@@ -185,6 +217,15 @@ static Value constructAggregateRecursively(OpBuilder builder, Location loc,
     return StructCreateOp::create(builder, loc, targetType, elements);
   }
 
+  // Union Type: Create from the field covering all bits
+  if (auto unionTy = type_dyn_cast<UnionType>(targetType)) {
+    auto field = HWConvertBitcastsPass::getFullWidthUnionField(unionTy);
+    assert(field && "Unsupported union type");
+    auto value = constructAggregateRecursively(builder, loc, integers, idx,
+                                               bitOffset, field->type);
+    return UnionCreateOp::create(builder, loc, targetType, field->name, value);
+  }
+
   assert(false && "Unsupported type");
   return {};
 }
@@ -221,10 +262,80 @@ LogicalResult HWConvertBitcastsPass::convertBitcastOp(OpBuilder builder,
   return success();
 }
 
+/// Rewrite a union creation or extraction that accesses a field other than
+/// the field covering all bits of the union in terms of that field. Bitcasts
+/// of unions are converted into accesses of that field, which reinterprets the
+/// bits of the union only if all other accesses of the union go through the
+/// same field: lowerings of unions, such as to LLVM, do not need to preserve
+/// the bits of a union across accesses of different fields. The bits of the
+/// accessed field are located at the field's offset from the least significant
+/// bit of the union. The new bitcasts are converted afterwards.
+void HWConvertBitcastsPass::canonicalizeUnionAccess(OpBuilder builder,
+                                                    Operation *op) {
+  auto loc = op->getLoc();
+  builder.setInsertionPoint(op);
+  if (auto createOp = dyn_cast<UnionCreateOp>(op)) {
+    auto unionTy = type_cast<UnionType>(createOp.getType());
+    auto fullField = getFullWidthUnionField(unionTy);
+    auto field = unionTy.getElements()[createOp.getFieldIndex()];
+    if (!fullField || field.name == fullField->name ||
+        !isTypeSupported(field.type))
+      return;
+    auto unionWidth = getBitWidth(unionTy);
+    auto fieldWidth = getBitWidth(field.type);
+    Value bits = BitcastOp::create(
+        builder, loc, builder.getIntegerType(fieldWidth), createOp.getInput());
+    SmallVector<Value> parts;
+    if (auto highWidth = unionWidth - fieldWidth - field.offset; highWidth > 0)
+      parts.push_back(ConstantOp::create(builder, loc, APInt(highWidth, 0)));
+    parts.push_back(bits);
+    if (field.offset > 0)
+      parts.push_back(ConstantOp::create(builder, loc, APInt(field.offset, 0)));
+    if (parts.size() > 1)
+      bits = comb::ConcatOp::create(builder, loc, parts);
+    Value value = BitcastOp::create(builder, loc, fullField->type, bits);
+    auto newOp =
+        UnionCreateOp::create(builder, loc, unionTy, fullField->name, value);
+    createOp.replaceAllUsesWith(newOp.getResult());
+    createOp.erase();
+    return;
+  }
+  if (auto extractOp = dyn_cast<UnionExtractOp>(op)) {
+    auto unionTy = type_cast<UnionType>(extractOp.getInput().getType());
+    auto fullField = getFullWidthUnionField(unionTy);
+    auto field = unionTy.getElements()[extractOp.getFieldIndex()];
+    if (!fullField || field.name == fullField->name ||
+        !isTypeSupported(field.type))
+      return;
+    auto unionWidth = getBitWidth(unionTy);
+    auto fieldWidth = getBitWidth(field.type);
+    Value value = UnionExtractOp::create(builder, loc, extractOp.getInput(),
+                                         fullField->name);
+    Value bits = BitcastOp::create(builder, loc,
+                                   builder.getIntegerType(unionWidth), value);
+    if (fieldWidth != unionWidth)
+      bits =
+          comb::ExtractOp::create(builder, loc, bits, field.offset, fieldWidth);
+    Value result = BitcastOp::create(builder, loc, field.type, bits);
+    extractOp.replaceAllUsesWith(result);
+    extractOp.erase();
+    return;
+  }
+}
+
 void HWConvertBitcastsPass::runOnOperation() {
   OpBuilder builder(getOperation());
   bool anyFailed = false;
   bool anyChanged = false;
+
+  // Access all unions through the field covering all of their bits.
+  SmallVector<Operation *> unionOps;
+  getOperation().getBody()->walk([&](Operation *op) {
+    if (isa<UnionCreateOp, UnionExtractOp>(op))
+      unionOps.push_back(op);
+  });
+  for (auto *op : unionOps)
+    canonicalizeUnionAccess(builder, op);
   getOperation().getBody()->walk<WalkOrder::PostOrder, ReverseIterator>(
       [&](BitcastOp bitcastOp) {
         anyChanged = true;

@@ -2,8 +2,8 @@
 
 hw.module @unsupported(in %i: i8, out o : i8) {
   // expected-error @+1 {{has unsupported output type}}
-  %a = hw.bitcast %i : (i8) -> !hw.union<foo: i8, bar: i8>
+  %a = hw.bitcast %i : (i8) -> !hw.union<foo: i4 offset 4, bar: i4>
   // expected-error @+1 {{has unsupported input type}}
-  %o = hw.bitcast %a : (!hw.union<foo: i8, bar: i8>) -> i8
+  %o = hw.bitcast %a : (!hw.union<foo: i4 offset 4, bar: i4>) -> i8
   hw.output %o : i8
 }
