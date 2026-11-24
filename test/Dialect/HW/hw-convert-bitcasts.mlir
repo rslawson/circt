@@ -51,9 +51,62 @@ hw.module @structToInt(in %i: !hw.struct<a: i1, b: i10, c: i7>, out o : i18) {
 hw.module @unsupported(in %i: i8, out o : i8) {
   // NOCANON: hw.bitcast
   // NOCANON: hw.bitcast
-  %a = hw.bitcast %i : (i8) -> !hw.union<foo: i8, bar: i8>
-  %o = hw.bitcast %a : (!hw.union<foo: i8, bar: i8>) -> i8
+  %a = hw.bitcast %i : (i8) -> !hw.union<foo: i4 offset 4, bar: i4>
+  %o = hw.bitcast %a : (!hw.union<foo: i4 offset 4, bar: i4>) -> i8
   hw.output %o : i8
+}
+
+// Unions are converted through their first field covering all bits.
+// NOCANON-LABEL: hw.module @union
+hw.module @union(in %i: i8, in %u: !hw.union<a: !hw.struct<x: i4, y: i4>, b: i8>, out o : i8, out p : !hw.union<a: i2, b: i8>) {
+  // NOCANON: %[[A:.+]] = hw.union_extract %u["a"]
+  // NOCANON: %[[X:.+]], %[[Y:.+]] = hw.struct_explode %[[A]]
+  // NOCANON: %[[O:.+]] = comb.concat %[[X]], %[[Y]] : i4, i4
+  // NOCANON: %[[P:.+]] = hw.union_create "b", %i : !hw.union<a: i2, b: i8>
+  // NOCANON: hw.output %[[O]], %[[P]]
+  %o = hw.bitcast %u : (!hw.union<a: !hw.struct<x: i4, y: i4>, b: i8>) -> i8
+  %p = hw.bitcast %i : (i8) -> !hw.union<a: i2, b: i8>
+  hw.output %o, %p : i8, !hw.union<a: i2, b: i8>
+}
+
+// Accesses of other fields of a union go through the first field covering all
+// bits, such that the bits of the union are preserved across accesses of
+// different fields. Fields narrower than the union are located at their offset
+// from the least significant bit.
+// NOCANON-LABEL: hw.module @unionFieldAccess
+hw.module @unionFieldAccess(in %u: !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>, in %v: !hw.struct<p: i2, q: i6>, in %w: i3, out o : !hw.struct<p: i2, q: i6>, out n : i3, out m : !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>, out k : !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>) {
+  // NOCANON: %[[A:.+]] = hw.union_extract %u["a"]
+  // NOCANON: hw.struct_explode %[[A]]
+  // NOCANON: %[[X:.+]], %[[Y:.+]] = hw.struct_explode %[[A]]
+  // NOCANON: %[[P:.+]] = comb.extract %[[X]] from 2 : (i4) -> i2
+  // NOCANON: %[[XLO:.+]] = comb.extract %[[X]] from 0 : (i4) -> i2
+  // NOCANON: %[[Q:.+]] = comb.concat %[[XLO]], %[[Y]] : i2, i4
+  // NOCANON: %[[O:.+]] = hw.struct_create (%[[P]], %[[Q]]) : !hw.struct<p: i2, q: i6>
+  %o = hw.union_extract %u["b"] : !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>
+  // NOCANON: %[[A2:.+]] = hw.union_extract %u["a"]
+  // NOCANON: %[[X2:.+]], %[[Y2:.+]] = hw.struct_explode %[[A2]]
+  // NOCANON: %[[XY2:.+]] = comb.concat %[[X2]], %[[Y2]] : i4, i4
+  // NOCANON: %[[N:.+]] = comb.extract %[[XY2]] from 2 : (i8) -> i3
+  %n = hw.union_extract %u["c"] : !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>
+  // NOCANON: hw.struct_explode %v
+  // NOCANON: %[[VP:.+]], %[[VQ:.+]] = hw.struct_explode %v
+  // NOCANON: %[[VQHI:.+]] = comb.extract %[[VQ]] from 4 : (i6) -> i2
+  // NOCANON: %[[VX:.+]] = comb.concat %[[VP]], %[[VQHI]] : i2, i2
+  // NOCANON: %[[VY:.+]] = comb.extract %[[VQ]] from 0 : (i6) -> i4
+  // NOCANON: %[[VXY:.+]] = hw.struct_create (%[[VX]], %[[VY]]) : !hw.struct<x: i4, y: i4>
+  // NOCANON: %[[M:.+]] = hw.union_create "a", %[[VXY]]
+  %m = hw.union_create "b", %v : !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>
+  // NOCANON-DAG: %[[Z3:.+]] = hw.constant 0 : i3
+  // NOCANON-DAG: %[[Z2:.+]] = hw.constant 0 : i2
+  // NOCANON: %[[WHI:.+]] = comb.extract %w from 2 : (i3) -> i1
+  // NOCANON: %[[KX:.+]] = comb.concat %[[Z3]], %[[WHI]] : i3, i1
+  // NOCANON: %[[WLO:.+]] = comb.extract %w from 0 : (i3) -> i2
+  // NOCANON: %[[KY:.+]] = comb.concat %[[WLO]], %[[Z2]] : i2, i2
+  // NOCANON: %[[KXY:.+]] = hw.struct_create (%[[KX]], %[[KY]]) : !hw.struct<x: i4, y: i4>
+  // NOCANON: %[[K:.+]] = hw.union_create "a", %[[KXY]]
+  %k = hw.union_create "c", %w : !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>
+  // NOCANON: hw.output %[[O]], %[[N]], %[[M]], %[[K]]
+  hw.output %o, %n, %m, %k : !hw.struct<p: i2, q: i6>, i3, !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>, !hw.union<a: !hw.struct<x: i4, y: i4>, b: !hw.struct<p: i2, q: i6>, c: i3 offset 2>
 }
 
 // NOCANON-LABEL: hw.module @nop
