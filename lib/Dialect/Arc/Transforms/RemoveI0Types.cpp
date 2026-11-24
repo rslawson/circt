@@ -9,9 +9,11 @@
 #include "circt/Dialect/Arc/ArcDialect.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Arc/ArcTypes.h"
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWTypes.h"
 #include "circt/Support/LLVM.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -123,6 +125,154 @@ struct ConvertGeneric : public ConversionPattern {
     if (failed(result))
       return failure();
     rewriter.replaceOp(op, *result);
+    return success();
+  }
+};
+
+// Converts the signature of a function and the argument types of all blocks in
+// its body. The upstream function signature conversion only converts the entry
+// block, which leaves the arguments of other blocks unconverted.
+struct ConvertFuncOp : public OpConversionPattern<func::FuncOp> {
+  using OpConversionPattern<func::FuncOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(func::FuncOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto type = op.getFunctionType();
+    TypeConverter::SignatureConversion conversion(type.getNumInputs());
+    SmallVector<Type> newResults;
+    if (failed(getTypeConverter()->convertSignatureArgs(type.getInputs(),
+                                                        conversion)) ||
+        failed(getTypeConverter()->convertTypes(type.getResults(), newResults)))
+      return failure();
+    if (!op.isExternal() &&
+        failed(rewriter.convertRegionTypes(&op.getBody(), *getTypeConverter(),
+                                           &conversion)))
+      return failure();
+    rewriter.modifyOpInPlace(op, [&] {
+      op.setType(FunctionType::get(op.getContext(),
+                                   conversion.getConvertedTypes(), newResults));
+    });
+    return success();
+  }
+};
+
+// Concatenations of arrays where some operands are single-element arrays, which
+// have been replaced with their element, are converted into an array creation
+// of all elements.
+struct ConvertArrayConcat : public OpConversionPattern<hw::ArrayConcatOp> {
+  using OpConversionPattern<hw::ArrayConcatOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(hw::ArrayConcatOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto resultType =
+        dyn_cast_or_null<hw::ArrayType>(convertType(op.getType()));
+    if (!resultType)
+      return failure();
+    auto operands = flatten(adaptor.getOperands());
+    if (llvm::all_of(operands,
+                     [](Value v) { return isa<hw::ArrayType>(v.getType()); }))
+      return failure(); // Handled by ConvertGeneric.
+
+    // The first operand holds the elements with the highest indices, as does
+    // the first operand of `hw.array_create`.
+    SmallVector<Value> elements;
+    for (auto operand : operands) {
+      auto arrayType = dyn_cast<hw::ArrayType>(operand.getType());
+      if (!arrayType) {
+        elements.push_back(operand);
+        continue;
+      }
+      auto numElements = arrayType.getNumElements();
+      auto indexType = rewriter.getIntegerType(llvm::Log2_64_Ceil(numElements));
+      for (uint64_t i = numElements; i > 0; --i) {
+        auto index =
+            hw::ConstantOp::create(rewriter, op.getLoc(), indexType, i - 1);
+        elements.push_back(
+            hw::ArrayGetOp::create(rewriter, op.getLoc(), operand, index));
+      }
+    }
+    rewriter.replaceOpWithNewOp<hw::ArrayCreateOp>(op, elements);
+    return success();
+  }
+
+  Type convertType(Type type) const {
+    return getTypeConverter()->convertType(type);
+  }
+};
+
+// Comparisons of i0 values are constant, since all i0 values are equal.
+struct ConvertICmp : public OpConversionPattern<comb::ICmpOp> {
+  using OpConversionPattern<comb::ICmpOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(comb::ICmpOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!adaptor.getLhs().empty() || !adaptor.getRhs().empty())
+      return failure();
+    bool result = false;
+    switch (op.getPredicate()) {
+    case comb::ICmpPredicate::eq:
+    case comb::ICmpPredicate::ceq:
+    case comb::ICmpPredicate::weq:
+    case comb::ICmpPredicate::ule:
+    case comb::ICmpPredicate::uge:
+    case comb::ICmpPredicate::sle:
+    case comb::ICmpPredicate::sge:
+      result = true;
+      break;
+    default:
+      break;
+    }
+    rewriter.replaceOpWithNewOp<hw::ConstantOp>(op, rewriter.getI1Type(),
+                                                result);
+    return success();
+  }
+};
+
+// Branches forward the converted operands to their destination blocks, whose
+// argument types are converted along with the enclosing function. The generic
+// conversion would drop the successors.
+struct ConvertBranch : public OpConversionPattern<cf::BranchOp> {
+  using OpConversionPattern<cf::BranchOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(cf::BranchOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<cf::BranchOp>(
+        op, op.getDest(), flatten(adaptor.getDestOperands()));
+    return success();
+  }
+};
+
+struct ConvertCondBranch : public OpConversionPattern<cf::CondBranchOp> {
+  using OpConversionPattern<cf::CondBranchOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(cf::CondBranchOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getCondition().size() != 1)
+      return failure();
+    rewriter.replaceOpWithNewOp<cf::CondBranchOp>(
+        op, adaptor.getCondition().front(), op.getTrueDest(),
+        flatten(adaptor.getTrueDestOperands()), op.getFalseDest(),
+        flatten(adaptor.getFalseDestOperands()));
+    return success();
+  }
+};
+
+struct ConvertSwitch : public OpConversionPattern<cf::SwitchOp> {
+  using OpConversionPattern<cf::SwitchOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(cf::SwitchOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getFlag().size() != 1)
+      return failure();
+    SmallVector<SmallVector<Value>> caseOperands;
+    for (auto operands : adaptor.getCaseOperands())
+      caseOperands.push_back(flatten(operands));
+    SmallVector<ValueRange> caseOperandRanges(caseOperands.begin(),
+                                              caseOperands.end());
+    rewriter.replaceOpWithNewOp<cf::SwitchOp>(
+        op, adaptor.getFlag().front(), op.getDefaultDestination(),
+        flatten(adaptor.getDefaultOperands()), op.getCaseValuesAttr(),
+        op.getCaseDestinations(), caseOperandRanges);
     return success();
   }
 };
@@ -307,16 +457,19 @@ void RemoveI0TypesPass::runOnOperation() {
   target.addDynamicallyLegalOp<func::FuncOp>([&](func::FuncOp func) {
     FunctionType fty = func.getFunctionType();
     return converter.isLegal(fty.getInputs()) &&
-           converter.isLegal(fty.getResults());
+           converter.isLegal(fty.getResults()) &&
+           llvm::all_of(func.getBlocks(), [&](Block &block) {
+             return converter.isLegal(block.getArgumentTypes());
+           });
   });
 
-  populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(patterns,
-                                                                 converter);
-
-  patterns.add<LegalizeGeneric<func::ReturnOp>, LegalizeGeneric<func::CallOp>,
-               LegalizeGeneric<hw::StructCreateOp>, ConvertArrayGet,
-               ConvertArrayCreate, ConvertArrayInject, ConvertGeneric,
-               ConvertAggregateConstant>(converter, &getContext());
+  patterns
+      .add<ConvertFuncOp, LegalizeGeneric<func::ReturnOp>,
+           LegalizeGeneric<func::CallOp>, LegalizeGeneric<hw::StructCreateOp>,
+           ConvertArrayGet, ConvertArrayCreate, ConvertArrayInject,
+           ConvertBranch, ConvertCondBranch, ConvertSwitch, ConvertICmp,
+           ConvertArrayConcat, ConvertGeneric, ConvertAggregateConstant>(
+          converter, &getContext());
   ConversionConfig config;
   config.allowPatternRollback = false;
   if (failed(applyFullConversion(getOperation(), target, std::move(patterns),
