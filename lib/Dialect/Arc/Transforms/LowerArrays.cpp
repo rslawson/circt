@@ -83,10 +83,11 @@ struct ConvertFunc : public OpConversionPattern<func::FuncOp> {
     SmallVector<Type> newArgTypes;
     SmallVector<Type> newResultTypes;
 
-    // Any array-typed results become parameters.
+    // Any results that become array references also become parameters.
+    // Nested arrays remain arrays.
     for (Type resultType : op.getResultTypes()) {
-      if (isa<ArrayType>(resultType)) {
-        Type newType = converter.convertType(resultType);
+      Type newType = converter.convertType(resultType);
+      if (isa<ArrayRefType>(newType)) {
         conversion.addInputs(newType);
         newArgTypes.push_back(newType);
       }
@@ -144,11 +145,11 @@ struct ConvertCall : public OpConversionPattern<func::CallOp> {
                   ConversionPatternRewriter &rewriter) const override {
     SmallVector<Value> newOperands;
     for (Type resultType : op.getResultTypes()) {
-      auto arrayType = dyn_cast<ArrayType>(resultType);
-      if (!arrayType)
+      // Nested arrays remain arrays and are returned by value.
+      auto arrayRefType =
+          dyn_cast<ArrayRefType>(getTypeConverter()->convertType(resultType));
+      if (!arrayRefType)
         continue;
-      auto arrayRefType = ArrayRefType::get(arrayType.getElementType(),
-                                            arrayType.getNumElements());
       Value alloc =
           ArrayRefAllocOp::create(rewriter, op.getLoc(), arrayRefType, {});
       newOperands.push_back(alloc);
