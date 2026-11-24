@@ -2239,6 +2239,60 @@ void Promoter::removeUnusedLocalSignal(SignalOp signalOp) {
 // Pass Infrastructure
 //===----------------------------------------------------------------------===//
 
+/// Narrow probes of integer signals driven in a region whose result is only
+/// used by `comb.extract` ops to probes of `llhd.sig.extract` projections. A
+/// probe of an entire signal makes the entire signal a promotion slot, even if
+/// the region only looks at some of its bits. Narrowing the probe allows drives
+/// of these bits to be promoted on their own, for example in an `always` block
+/// that assigns `x[3:0] <= x[3:0]` while another block assigns `x[7:4]`.
+static void narrowProbes(Region &region) {
+  Operation *parentOp = region.getParentOp();
+  if (parentOp->hasTrait<OpTrait::IsIsolatedFromAbove>())
+    return;
+  // Only narrow probes of signals that are also driven in the region. Probes
+  // of signals that are only read do not affect promotion.
+  SmallPtrSet<Operation *, 8> drivenSignals;
+  SmallVector<ProbeOp> probes;
+  for (auto &block : region) {
+    for (auto &op : block) {
+      if (auto probeOp = dyn_cast<ProbeOp>(op))
+        probes.push_back(probeOp);
+      else if (auto driveOp = dyn_cast<DriveLikeOp>(op))
+        if (auto *root = getRootSignal(driveOp.getDriven()))
+          drivenSignals.insert(root);
+    }
+  }
+  for (auto probeOp : probes) {
+    auto type = dyn_cast<IntegerType>(probeOp.getType());
+    if (!type || type.getWidth() <= 1 || probeOp->use_empty() ||
+        !llvm::all_of(probeOp->getUsers(),
+                      [](auto *user) { return isa<comb::ExtractOp>(user); }))
+      continue;
+    // Only narrow probes of signals defined outside the region, such that the
+    // projections can be merged and moved out of the region later.
+    auto signal = probeOp.getSignal();
+    if (region.isAncestor(signal.getParentRegion()) ||
+        !drivenSignals.contains(getRootSignal(signal)))
+      continue;
+    auto indexType = IntegerType::get(probeOp.getContext(),
+                                      llvm::Log2_64_Ceil(type.getWidth()));
+    for (auto *user : llvm::make_early_inc_range(probeOp->getUsers())) {
+      auto extractOp = cast<comb::ExtractOp>(user);
+      OpBuilder builder(parentOp);
+      auto lowBit = hw::ConstantOp::create(builder, extractOp.getLoc(),
+                                           indexType, extractOp.getLowBit());
+      builder.setInsertionPoint(probeOp);
+      auto projection = SigExtractOp::create(builder, extractOp.getLoc(),
+                                             RefType::get(extractOp.getType()),
+                                             signal, lowBit);
+      auto newProbe = ProbeOp::create(builder, probeOp.getLoc(), projection);
+      extractOp.replaceAllUsesWith(newProbe.getResult());
+      extractOp.erase();
+    }
+    probeOp.erase();
+  }
+}
+
 /// Merge equivalent projections in the region, such as two `llhd.sig.extract`
 /// ops selecting the same bits of a signal in different blocks. The promotion
 /// tree considers distinct projection ops as potentially overlapping, which
@@ -2261,41 +2315,54 @@ static void mergeEquivalentProjections(Region &region) {
   while (changed) {
     changed = false;
 
-    // Group the projections whose operands are all defined outside of the
-    // region by their structural hash.
-    llvm::MapVector<llvm::hash_code, SmallVector<Operation *, 2>> buckets;
-    for (auto &block : region)
-      for (auto &op : block)
-        if (isProjection(&op) &&
-            llvm::all_of(op.getOperands(), isDefinedOutside))
-          buckets[OperationEquivalence::computeHash(
-                      &op, OperationEquivalence::directHashValue,
-                      OperationEquivalence::ignoreHashValue,
-                      OperationEquivalence::IgnoreLocations)]
-              .push_back(&op);
+    // Group the projections with a static range into a signal defined outside
+    // of the region by their input signal, range, and attributes. The
+    // attributes distinguish the fields of unions, which share their range.
+    using Key = std::tuple<OperationName, Value, uint64_t, uint64_t, Type,
+                           DictionaryAttr>;
+    llvm::MapVector<Key, SmallVector<Operation *, 2>> groups;
+    for (auto &block : region) {
+      for (auto &op : block) {
+        if (!isProjection(&op) || !isDefinedOutside(op.getOperand(0)))
+          continue;
+        auto range = getProjectionRange(&op);
+        if (!range || isDynamic(*range))
+          continue;
+        // Indices defined in the region must be constants, which can be moved
+        // out of the region along with the projection.
+        if (!llvm::all_of(op.getOperands().drop_front(), [&](Value index) {
+              if (isDefinedOutside(index))
+                return true;
+              auto *indexOp = index.getDefiningOp();
+              return indexOp && indexOp->hasTrait<OpTrait::ConstantLike>();
+            }))
+          continue;
+        auto constRange = std::get<ConstProjectionRange>(*range);
+        groups[{op.getName(), op.getOperand(0), constRange.offset,
+                constRange.width, op.getResult(0).getType(),
+                op.getAttrDictionary()}]
+            .push_back(&op);
+      }
+    }
 
     // Replace equivalent projections with a single one outside the region.
-    for (auto &[hash, ops] : buckets) {
-      for (unsigned i = 0; i < ops.size(); ++i) {
-        Operation *leader = ops[i];
-        if (!leader)
+    for (auto &[key, ops] : groups) {
+      if (ops.size() < 2)
+        continue;
+      Operation *leader = ops.front();
+      for (auto &operand : leader->getOpOperands()) {
+        if (isDefinedOutside(operand.get()))
           continue;
-        bool moved = false;
-        for (unsigned j = i + 1; j < ops.size(); ++j) {
-          if (!ops[j] ||
-              !OperationEquivalence::isEquivalentTo(
-                  leader, ops[j], OperationEquivalence::IgnoreLocations))
-            continue;
-          if (!moved) {
-            leader->moveBefore(parentOp);
-            moved = true;
-          }
-          ops[j]->replaceAllUsesWith(leader);
-          ops[j]->erase();
-          ops[j] = nullptr;
-          changed = true;
-        }
+        OpBuilder builder(parentOp);
+        operand.set(
+            builder.clone(*operand.get().getDefiningOp())->getResult(0));
       }
+      leader->moveBefore(parentOp);
+      for (auto *op : llvm::drop_begin(ops)) {
+        op->replaceAllUsesWith(leader);
+        op->erase();
+      }
+      changed = true;
     }
   }
 }
@@ -2319,8 +2386,10 @@ void Mem2RegPass::runOnOperation() {
   });
   // Merge equivalent projections in all regions first, such that the promotion
   // of one region does not see duplicate projections in the other regions.
-  for (auto *region : regions)
+  for (auto *region : regions) {
+    narrowProbes(*region);
     mergeEquivalentProjections(*region);
+  }
   for (auto *region : regions)
     if (failed(Promoter(*region).promote()))
       return signalPassFailure();
