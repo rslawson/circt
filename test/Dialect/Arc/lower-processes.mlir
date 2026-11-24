@@ -893,3 +893,23 @@ hw.module @ForwardedReference() {
   }
   hw.output
 }
+
+// Constant indices of projections cloned before the first op of the entry
+// block are cloned before the projection.
+// CHECK-LABEL: arc.coroutine.define @ProjectionConstIndex.llhd.process
+// CHECK-SAME: ([[S:%.+]]: !llhd.ref<i8>)
+// CHECK: [[C:%.+]] = hw.constant -4 : i3
+// CHECK-NEXT: [[E:%.+]] = llhd.sig.extract [[S]] from [[C]]
+// CHECK-NEXT: llhd.prb [[E]]
+hw.module @ProjectionConstIndex() {
+  %c0_i8 = hw.constant 0 : i8
+  %c4_i3 = hw.constant 4 : i3
+  %s = llhd.sig %c0_i8 : <i8>
+  %e = llhd.sig.extract %s from %c4_i3 : <i8> -> <i4>
+  llhd.process {
+    %p = llhd.prb %e : i4
+    %lit = sim.fmt.dec %p : i4
+    sim.proc.print %lit
+    llhd.halt
+  }
+}

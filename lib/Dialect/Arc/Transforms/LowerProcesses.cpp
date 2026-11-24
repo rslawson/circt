@@ -403,10 +403,13 @@ void ProcessLowering::collectCaptures() {
                           isPure(result.getOwner());
     if (result &&
         (isFormatString || signals::isProjection(result.getOwner()))) {
+      // Capture the operands before inserting the clone, such that constants
+      // cloned into the entry block end up before the clone even if the user
+      // is the first op in the entry block.
       auto *cloned = result.getOwner()->clone();
-      OpBuilder(user).insert(cloned);
       for (auto &operand : cloned->getOpOperands())
-        operand.set(capture(operand.get(), cloned));
+        operand.set(capture(operand.get(), user));
+      OpBuilder(user).insert(cloned);
       return cloned->getResult(result.getResultNumber());
     }
 
