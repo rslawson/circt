@@ -493,6 +493,20 @@ struct StmtVisitor {
     if (!caseExpr)
       return failure();
 
+    // Packed aggregates such as packed structs are compared as integral
+    // values, against items which slang leaves as plain integers.
+    auto isPackedAggregate = [](Value value) {
+      return isa<moore::StructType, moore::ArrayType, moore::UnionType>(
+          value.getType());
+    };
+    bool compareAsBitVector = isPackedAggregate(caseExpr);
+    if (compareAsBitVector &&
+        caseStmt.condition != CaseStatementCondition::Inside) {
+      caseExpr = context.convertToSimpleBitVector(caseExpr);
+      if (!caseExpr)
+        return failure();
+    }
+
     // Check each case individually. This currently ignores the `unique`,
     // `unique0`, and `priority` modifiers which would allow for additional
     // optimizations.
@@ -523,6 +537,11 @@ struct StmtVisitor {
           auto value = context.convertRvalueExpression(*expr);
           if (!value)
             return failure();
+          if (compareAsBitVector || isPackedAggregate(value)) {
+            value = context.convertToSimpleBitVector(value);
+            if (!value)
+              return failure();
+          }
           itemLoc = value.getLoc();
 
           // Take note if the expression is a constant.

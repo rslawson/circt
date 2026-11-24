@@ -394,6 +394,23 @@ function void CaseStatements(int x, int a, int b, int c);
   endcase
 endfunction
 
+// Packed structs are compared as simple bit vectors against the case items.
+typedef struct packed { logic [3:0] hi; logic [3:0] lo; } CasePackedStruct;
+// CHECK-LABEL: func.func private @CaseStatementsOnPackedStruct(
+// CHECK-SAME: %arg0: !moore.struct<{hi: l4, lo: l4}>
+function void CaseStatementsOnPackedStruct(CasePackedStruct x);
+  // CHECK: [[X:%.+]] = moore.packed_to_sbv %arg0 : struct<{hi: l4, lo: l4}>
+  // CHECK: moore.casez_eq [[X]], {{%.+}} : l8
+  casez (x)
+    8'b????0001: dummyA();
+  endcase
+  // CHECK: [[X:%.+]] = moore.packed_to_sbv %arg0 : struct<{hi: l4, lo: l4}>
+  // CHECK: moore.case_eq [[X]], {{%.+}} : l8
+  case (x)
+    8'h12: dummyA();
+  endcase
+endfunction
+
 // CHECK-LABEL: func.func private @CaseStatementsOnReal(
 // CHECK-SAME: %arg0: !moore.f64
 function void CaseStatementsOnReal(real x);
