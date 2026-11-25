@@ -919,6 +919,28 @@ struct StmtVisitor {
 
   // Handle immediate assertion statements.
   LogicalResult visit(const slang::ast::ImmediateAssertionStatement &stmt) {
+    // If the design controls assertions with `$assertoff` and friends, only
+    // check the assertion while assertions are enabled.
+    if (!context.assertionsEnabledGlobal)
+      return convertImmediateAssertion(stmt);
+    auto enabledRef = moore::GetGlobalVariableOp::create(
+        builder, loc, context.assertionsEnabledGlobal);
+    Value enabled = moore::ReadOp::create(builder, loc, enabledRef);
+    enabled = moore::ToBuiltinIntOp::create(builder, loc, enabled);
+    Block &exitBlock = createBlock();
+    Block &checkBlock = createBlock();
+    cf::CondBranchOp::create(builder, loc, enabled, &checkBlock, &exitBlock);
+    builder.setInsertionPointToEnd(&checkBlock);
+    if (failed(convertImmediateAssertion(stmt)))
+      return failure();
+    if (!isTerminated())
+      cf::BranchOp::create(builder, loc, &exitBlock);
+    builder.setInsertionPointToEnd(&exitBlock);
+    return success();
+  }
+
+  LogicalResult convertImmediateAssertion(
+      const slang::ast::ImmediateAssertionStatement &stmt) {
     auto cond = context.convertRvalueExpression(stmt.cond);
     cond = context.convertToBool(cond);
     if (!cond)
@@ -1297,6 +1319,21 @@ struct StmtVisitor {
 
     if (nameId == ksn::DumpVars) {
       moore::DumpVarsBIOp::create(builder, loc);
+      return true;
+    }
+
+    // Assertion control tasks (`$assertoff`, `$asserton`, `$assertkill`). These
+    // enable or disable all immediate assertions, ignoring any levels and
+    // scopes given as arguments.
+    if (nameId == ksn::AssertOff || nameId == ksn::AssertOn ||
+        nameId == ksn::AssertKill) {
+      assert(context.assertionsEnabledGlobal &&
+             "assertion control global must have been created");
+      auto enabledRef = moore::GetGlobalVariableOp::create(
+          builder, loc, context.assertionsEnabledGlobal);
+      auto value = moore::ConstantOp::create(
+          builder, loc, moore::Domain::TwoValued, nameId == ksn::AssertOn);
+      moore::BlockingAssignOp::create(builder, loc, enabledRef, value);
       return true;
     }
 
@@ -1973,6 +2010,45 @@ LogicalResult Context::convertStatement(const slang::ast::Statement &stmt) {
 //===----------------------------------------------------------------------===//
 // Monitor support
 //===----------------------------------------------------------------------===//
+
+void Context::createAssertionControlGlobalIfUsed() {
+  // Check whether any assertion control task is called anywhere.
+  using ksn = slang::parsing::KnownSystemName;
+  bool used = false;
+  compilation.getRoot().visit(slang::ast::makeVisitor(
+      // The visitor recurses into nested expressions through slang's AST
+      // traversal.
+      // NOLINTNEXTLINE(misc-no-recursion)
+      [&](auto &visitor, const slang::ast::CallExpression &call) {
+        if (auto *info =
+                std::get_if<slang::ast::CallExpression::SystemCallInfo>(
+                    &call.subroutine)) {
+          auto nameId = info->subroutine->knownNameId;
+          if (nameId == ksn::AssertOff || nameId == ksn::AssertOn ||
+              nameId == ksn::AssertKill)
+            used = true;
+        }
+        visitor.visitDefault(call);
+      }));
+  if (!used)
+    return;
+
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(intoModuleOp.getBody());
+  auto loc = intoModuleOp.getLoc();
+  auto i1Type = moore::IntType::getInt(getContext(), 1);
+  assertionsEnabledGlobal = moore::GlobalVariableOp::create(
+      builder, loc, "__assertions_enabled", /*sym_visibility=*/{}, i1Type);
+  {
+    OpBuilder::InsertionGuard initGuard(builder);
+    builder.setInsertionPointToStart(
+        &assertionsEnabledGlobal.getInitRegion().emplaceBlock());
+    auto trueVal =
+        moore::ConstantOp::create(builder, loc, moore::Domain::TwoValued, true);
+    moore::YieldOp::create(builder, loc, trueVal);
+  }
+  symbolTable.insert(assertionsEnabledGlobal);
+}
 
 void Context::ensureMonitorGlobals() {
   // If globals already exist, nothing to do.

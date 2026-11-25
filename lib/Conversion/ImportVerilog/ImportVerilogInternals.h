@@ -697,6 +697,12 @@ struct Context {
   moore::GlobalVariableOp monitorActiveIdGlobal = nullptr;
   moore::GlobalVariableOp monitorEnabledGlobal = nullptr;
 
+  /// Global variable that enables immediate assertions. It is only created if
+  /// the design uses `$assertoff`, `$asserton`, or `$assertkill`, which change
+  /// it. Immediate assertions are only checked while it is set.
+  moore::GlobalVariableOp assertionsEnabledGlobal = nullptr;
+  void createAssertionControlGlobalIfUsed();
+
   /// Global variable ops for `$timeformat` state management. These are created
   /// on demand by `ensureTimeFormatGlobal()`.
   moore::GlobalVariableOp timeFormatGlobal = nullptr;
