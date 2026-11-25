@@ -105,9 +105,14 @@ void emitScheduleWakeup(OpBuilder &builder, Location loc, Value arcContext,
 /// effect, and the drive updates the signal's shadow storage. A change of the
 /// signal's value requests a wakeup of the model at the current time, and sets
 /// the optional `changeFlag` state.
+///
+/// If `notifyChange` is false, an immediate change of the signal's value does
+/// not request a wakeup or set the `changeFlag`. This is the case for signals
+/// that nothing observes within the time step.
 void emitDrive(OpBuilder &builder, Location loc, Value arcContext,
                const SignalStorage &storage, ArrayRef<Projection> projections,
-               Value value, Value delay, Value changeFlag = {});
+               Value value, Value delay, Value changeFlag = {},
+               bool notifyChange = true);
 
 /// Check whether values of the given type can be converted to and from a flat
 /// integer with `toBits` and `fromBits`.

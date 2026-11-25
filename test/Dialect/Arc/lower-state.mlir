@@ -104,8 +104,9 @@ hw.module @ReadsAfterUpdate(in %clock: !seq.clock, in %a: i42, out b: i42) {
 }
 
 // Clocks derived from states observe the value of the state at the beginning of
-// the evaluation. A change of the state requests another evaluation in the same
-// time step, in which the clock observes the new value.
+// the evaluation. The clock is computed again at the end of the evaluation, and
+// a change requests another evaluation in the same time step, in which the
+// clock observes the new value.
 // CHECK-LABEL: arc.model @ClockDivBy4
 hw.module @ClockDivBy4(in %clock: !seq.clock, out z: !seq.clock) {
   // CHECK: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
@@ -115,15 +116,8 @@ hw.module @ClockDivBy4(in %clock: !seq.clock, out z: !seq.clock) {
   // CHECK: [[TMP2:%.+]] = seq.from_clock [[TMP1]]
   // CHECK: [[CLOCK_EDGE:%.+]] = comb.and {{%.+}}, [[TMP2]]
   // CHECK: scf.if [[CLOCK_EDGE]] {
-  // CHECK:   [[Q0_NEXT:%.+]] = arc.call @Not
-  // CHECK:   [[Q0_PREV:%.+]] = arc.state_read [[Q0]]
-  // CHECK:   arc.state_write [[Q0]] = [[Q0_NEXT]] :
-  // CHECK:   [[PREV:%.+]] = seq.from_clock [[Q0_PREV]]
-  // CHECK:   [[NEXT:%.+]] = seq.from_clock [[Q0_NEXT]]
-  // CHECK:   [[CHANGED:%.+]] = comb.icmp ne [[PREV]], [[NEXT]]
-  // CHECK:   scf.if [[CHANGED]] {
-  // CHECK:     arc.set_next_wakeup
-  // CHECK:   }
+  // CHECK-NOT: arc.set_next_wakeup
+  // CHECK:   arc.state_write [[Q0]]
   // CHECK: }
   %q0 = arc.state @Not(%q0) clock %clock latency 1 {names = ["q0"]} : (!seq.clock) -> !seq.clock
   // CHECK: [[TMP2:%.+]] = seq.from_clock [[Q0_START]]
@@ -135,6 +129,13 @@ hw.module @ClockDivBy4(in %clock: !seq.clock, out z: !seq.clock) {
   %q1 = arc.state @Not(%q1) clock %q0 latency 1 {names = ["q1"]} : (!seq.clock) -> !seq.clock
   // CHECK: [[Q1_NEW:%.+]] = arc.state_read [[Q1]]
   // CHECK: arc.state_write %out_z = [[Q1_NEW]]
+  // CHECK: [[Q0_END:%.+]] = arc.state_read [[Q0]]
+  // CHECK: [[OLD:%.+]] = seq.from_clock [[Q0_START]]
+  // CHECK: [[NEW:%.+]] = seq.from_clock [[Q0_END]]
+  // CHECK: [[CHANGED:%.+]] = comb.icmp ne [[OLD]], [[NEW]]
+  // CHECK: scf.if [[CHANGED]] {
+  // CHECK:   arc.set_next_wakeup
+  // CHECK: }
   hw.output %q1 : !seq.clock
 }
 
@@ -1076,19 +1077,25 @@ arc.coroutine.define @SelfFeedbackCoroutine(%arg0: i4) -> (i4, i1, i64) {
 
 // Coroutines sample their arguments before states are updated by a clock edge
 // in the same evaluation, like processes in SystemVerilog execute before
-// nonblocking assignments take effect. State updates request another
-// evaluation in the same time step if the model contains coroutines.
+// nonblocking assignments take effect. If an argument the coroutine is
+// sensitive to changes by the end of the evaluation, another evaluation in the
+// same time step is requested.
 // CHECK-LABEL: arc.model @CoroutineSamplesOldState
 hw.module @CoroutineSamplesOldState(in %clk: !seq.clock, in %d: i8) {
   // CHECK: [[CTX:%.+]] = arc.as_context %arg0
   // CHECK: [[Q:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i8>
   // CHECK: [[OLDQ:%.+]] = arc.state_read [[Q]] : <i8>
   // CHECK: scf.if {{%.+}} {
+  // CHECK-NOT: arc.set_next_wakeup
   // CHECK:   arc.state_write [[Q]] = {{%.+}} : <i8>
-  // CHECK:   [[NOW:%.+]] = arc.current_time [[CTX]]
+  // CHECK-NEXT: }
+  // CHECK: arc.coroutine.call @ObserveCoroutine({{%.+}}, {{%.+}}, [[OLDQ]])
+  // CHECK: [[NEWQ:%.+]] = arc.state_read [[Q]] : <i8>
+  // CHECK: [[CHANGED:%.+]] = comb.icmp ne [[OLDQ]], [[NEWQ]]
+  // CHECK: scf.if [[CHANGED]] {
+  // CHECK:   arc.current_time [[CTX]]
   // CHECK:   arc.set_next_wakeup [[CTX]]
   // CHECK: }
-  // CHECK: arc.coroutine.call @ObserveCoroutine({{%.+}}, {{%.+}}, [[OLDQ]])
   %q = arc.state @IdentityArc8(%d) clock %clk latency 1 : (i8) -> i8
   arc.coroutine.instance @ObserveCoroutine(%q) sensitive [true] : (i8) -> ()
   hw.output
@@ -1201,4 +1208,59 @@ hw.module @StructWithStringSignal(in %v: i8) {
   // CHECK: arc.state_write [[S]] = [[NEW]]
   llhd.assign %a, %v : i8
   hw.output
+}
+
+// Changes of states that only feed other states do not request another
+// evaluation, even if the model contains coroutines. The states sample them at
+// the next clock edge anyway.
+// CHECK-LABEL: arc.model @UnobservedStateChange
+hw.module @UnobservedStateChange(in %clk: !seq.clock, in %d: i8) {
+  // CHECK: scf.if {{%.+}} {
+  // CHECK-NOT: arc.set_next_wakeup
+  // CHECK: }
+  // CHECK: arc.coroutine.call @ObserveCoroutine
+  // CHECK-NOT: arc.current_time
+  // CHECK: arc.get_next_wakeup
+  // CHECK-NOT: arc.current_time
+  // CHECK: }
+  %q0 = arc.state @IdentityArc8(%d) clock %clk latency 1 : (i8) -> i8
+  %q1 = arc.state @IdentityArc8(%q0) clock %clk latency 1 : (i8) -> i8
+  arc.coroutine.instance @ObserveCoroutine(%d) sensitive [true] : (i8) -> ()
+  hw.output
+}
+
+// Values driven onto signals are checked for changes at the end of the
+// evaluation. Only a change requests another evaluation, in which the drive
+// takes effect.
+// CHECK-LABEL: arc.model @DrivenValueCheck
+hw.module @DrivenValueCheck(in %clk: !seq.clock, in %d: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %c5_i8 = hw.constant 5 : i8
+  // CHECK: [[Q:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i8>
+  // CHECK: scf.if {{%.+}} {
+  // CHECK-NOT: arc.set_next_wakeup
+  // CHECK: }
+  %q = arc.state @IdentityArc8(%d) clock %clk latency 1 : (i8) -> i8
+  %0 = comb.icmp ult %q, %c5_i8 : i8
+  %s = llhd.sig %false : <i1>
+  %false = hw.constant false
+  llhd.assign %s, %0 : i1
+  %1 = llhd.prb %s : i1
+  arc.coroutine.instance @ObserveCoroutine1(%1) sensitive [true] : (i1) -> ()
+  // CHECK: arc.coroutine.call @ObserveCoroutine1
+  // CHECK: scf.if {{%.+}} {
+  // CHECK-NEXT: arc.state_read [[S:%.+]] : <i1>
+  // CHECK-NEXT: arc.state_write [[S]] = [[DRIVEN:%.+]] : <i1>
+  // CHECK-NEXT: }
+  // CHECK: [[QEND:%.+]] = arc.state_read [[Q]]
+  // CHECK-NEXT: [[NEW:%.+]] = comb.icmp ult [[QEND]]
+  // CHECK-NEXT: comb.icmp ne [[DRIVEN]], [[NEW]]
+  // CHECK: scf.if
+  // CHECK:   arc.set_next_wakeup
+  hw.output
+}
+arc.coroutine.define @ObserveCoroutine1(%arg0: i1) -> (i1, i64) {
+  %mask = hw.constant 1 : i1
+  %never = hw.constant -1 : i64
+  arc.coroutine.halt %mask, %never : i1, i64
 }
