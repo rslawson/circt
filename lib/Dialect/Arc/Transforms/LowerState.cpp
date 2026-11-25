@@ -213,10 +213,22 @@ struct ModuleLowering {
   /// Whether values can be lowered in the `Clock` phase. See
   /// `canLowerInClockPhase`.
   DenseMap<Value, bool> clockPhaseLowerable;
-  /// The results of states that clocks are derived from. A change of their
-  /// value requests a re-evaluation of the model in the same time step, in
-  /// which the clocks observe the new value.
-  DenseSet<Value> clockSources;
+  /// The clocks lowered in the `Clock` phase, which observe the values of
+  /// states and signals at the beginning of the evaluation. A change of their
+  /// value by the end of the evaluation requests another evaluation in the same
+  /// time step, in which the clock observes the new value. See
+  /// `lowerClockChecks`.
+  SmallVector<Value> clockPhaseClocks;
+  /// The values coroutines are sensitive to that are checked for changes at
+  /// the end of the evaluation, like `clockPhaseClocks`.
+  SmallVector<Value> checkedValues;
+  /// The values and signals that something observes within a time step, such
+  /// as coroutines, clocks, and the outputs of the model. Only changes of
+  /// these request another evaluation of the model in the same time step.
+  /// Other changes become visible in the next evaluation, in which registers
+  /// and coroutines sample the values. See `collectObservedValues`.
+  DenseSet<Value> observedValues;
+  DenseSet<Operation *> observedSignals;
 
   ModuleLowering(HWModuleOp moduleOp, SymbolTable &symbolTable,
                  DenseSet<Operation *> &loweredCoroutines)
@@ -237,7 +249,13 @@ struct ModuleLowering {
   void requestDelta(OpBuilder &builder, Location loc);
   bool canLowerInClockPhase(Value value);
   Phase getClockPhase(Value clock);
-  void collectClockSources();
+  LogicalResult lowerClockChecks();
+  Value recomputeFromCurrentStates(Value value, DenseMap<Value, Value> &cache);
+  void collectObservedValues();
+  bool isObserved(Value value) const { return observedValues.contains(value); }
+  bool isObserved(Operation *signalOp) const {
+    return observedSignals.contains(signalOp);
+  }
   LogicalResult lowerPendingSignalUpdates();
   LogicalResult lowerCoroutineSignals(CoroutineDefineOp defineOp);
   LogicalResult
@@ -344,7 +362,8 @@ LogicalResult ModuleLowering::run() {
   // such that they trace the signal's final value after all drives and pending
   // updates. This matters if no further evaluation follows, for example after
   // termination of the simulation.
-  collectClockSources();
+  collectObservedValues();
+
   SmallVector<Operation *> signalDrives;
   SmallVector<Operation *> signalTaps;
   for (auto &op : moduleOp.getOps()) {
@@ -376,6 +395,11 @@ LogicalResult ModuleLowering::run() {
   for (auto *op : signalTaps)
     if (failed(lowerOp(op)))
       return failure();
+
+  // Request another evaluation if clocks derived from states, signals, or
+  // coroutine results changed in this evaluation.
+  if (failed(lowerClockChecks()))
+    return failure();
 
   // Clean up any dead ops. The lowering inserts a few defensive
   // `arc.state_read` ops that may remain unused. This cleans them up.
@@ -642,41 +666,235 @@ Phase ModuleLowering::getClockPhase(Value clock) {
   return canLowerInClockPhase(clock) ? Phase::Clock : Phase::New;
 }
 
-/// Collect the states that clocks lowered in the `Clock` phase are derived
-/// from.
-void ModuleLowering::collectClockSources() {
-  SmallVector<Value> worklist;
-  DenseSet<Value> visited;
-  auto addClock = [&](Value clock) {
-    if (clock && getClockPhase(clock) == Phase::Clock)
-      worklist.push_back(clock);
-  };
-  moduleOp.walk([&](Operation *op) {
-    if (auto stateOp = dyn_cast<StateOp>(op))
-      addClock(stateOp.getClock());
-    else if (auto dpiOp = dyn_cast<sim::DPICallOp>(op))
-      addClock(dpiOp.getClock());
-    else if (auto writeOp = dyn_cast<MemoryWritePortOp>(op))
-      addClock(writeOp.getClock());
-    else if (auto triggeredOp = dyn_cast<hw::TriggeredOp>(op))
-      addClock(triggeredOp.getTrigger());
-    else if (auto terminateOp = dyn_cast<sim::ClockedTerminateOp>(op))
-      addClock(terminateOp.getClock());
-  });
+/// Compute a value lowered in the `Clock` phase again from the current values
+/// of the states it was computed from, rather than their values at the
+/// beginning of the evaluation.
+Value ModuleLowering::recomputeFromCurrentStates(
+    Value value, DenseMap<Value, Value> &cache) {
+  // Visit the values in post-order, such that the operands of a value are
+  // recomputed before the value itself.
+  SmallVector<std::pair<Value, bool>> worklist; // value, operands visited
+  worklist.push_back({value, false});
   while (!worklist.empty()) {
-    auto value = worklist.pop_back_val();
-    if (!visited.insert(value).second)
-      continue;
-    auto *op = value.getDefiningOp();
-    if (!op)
-      continue;
-    if (isa<StateOp, sim::DPICallOp>(op)) {
-      clockSources.insert(value);
+    auto [current, operandsVisited] = worklist.back();
+    if (cache.contains(current)) {
+      worklist.pop_back();
       continue;
     }
-    if (isa<InstanceOp, CoroutineInstanceOp, llhd::ProbeOp>(op))
+    auto *op = current.getDefiningOp();
+    Value result = current;
+    if (auto readOp = dyn_cast_or_null<StateReadOp>(op)) {
+      // Inputs of the model do not change within an evaluation.
+      if (!readOp.getState().getDefiningOp<RootInputOp>())
+        result =
+            StateReadOp::create(builder, readOp.getLoc(), readOp.getState());
+    } else if (op && !op->hasTrait<OpTrait::ConstantLike>()) {
+      if (!operandsVisited) {
+        worklist.back().second = true;
+        for (auto operand : llvm::reverse(op->getOperands()))
+          if (!cache.contains(operand))
+            worklist.push_back({operand, false});
+        continue;
+      }
+      IRMapping mapping;
+      bool changed = false;
+      for (auto operand : op->getOperands()) {
+        auto newOperand = cache.lookup(operand);
+        mapping.map(operand, newOperand);
+        changed |= newOperand != operand;
+      }
+      if (changed) {
+        auto *clonedOp = builder.clone(*op, mapping);
+        result = clonedOp->getResult(cast<OpResult>(current).getResultNumber());
+      }
+    }
+    worklist.pop_back();
+    cache[current] = result;
+  }
+  return cache.lookup(value);
+}
+
+/// Clocks lowered in the `Clock` phase observe the values of states, signals,
+/// and coroutine results at the beginning of the evaluation, such that states
+/// updated in this evaluation do not act as a clock source before the next
+/// evaluation, akin to a delta cycle after the nonblocking assignment region.
+/// Compute these clocks again at the end of the evaluation, and request another
+/// evaluation in the same time step if any of them changed. This detects edges
+/// of clocks derived from registers in the same time step, but only requests
+/// another evaluation if a clock actually changes, rather than whenever a state
+/// it is derived from changes.
+LogicalResult ModuleLowering::lowerClockChecks() {
+  DenseMap<Value, Value> cache;
+  Value anyChanged;
+  for (auto value : llvm::concat<Value>(clockPhaseClocks, checkedValues)) {
+    auto loc = value.getLoc();
+    Value newValue = recomputeFromCurrentStates(value, cache);
+    if (newValue == value)
+      continue; // only depends on inputs
+    Value oldValue = value;
+    if (isa<seq::ClockType>(value.getType())) {
+      oldValue = seq::FromClockOp::create(builder, loc, oldValue);
+      newValue = seq::FromClockOp::create(builder, loc, newValue);
+    }
+    Value changed = signals::emitChanged(builder, loc, oldValue, newValue);
+    anyChanged = anyChanged
+                     ? comb::OrOp::create(builder, loc, anyChanged, changed)
+                     : changed;
+  }
+  if (!anyChanged)
+    return success();
+  auto ifOp =
+      scf::IfOp::create(builder, anyChanged.getLoc(), anyChanged, false);
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(ifOp.thenYield());
+  requestDelta(builder, anyChanged.getLoc());
+  return success();
+}
+
+/// Get the signal a reference refers to, or null if it cannot be resolved.
+static Operation *getRootSignalOp(Value ref) {
+  SmallVector<signals::Projection> projections;
+  auto root = signals::getRootRef(ref, projections);
+  return root ? root.getDefiningOp<llhd::SignalOp>() : nullptr;
+}
+
+/// Collect the values and signals that are observed within a time step. A
+/// change of such a value requests another evaluation of the model in the same
+/// time step, akin to a delta cycle. These are the values that coroutines are
+/// sensitive to, the clocks and triggers of states and other clocked ops, the
+/// values driven onto signals in the module, the outputs of the model, taps,
+/// and the operands of other ops with side effects that execute in every
+/// evaluation. Their fan-in cones are observed as well, up to states and
+/// coroutine results. Changes of values outside of these cones, such as
+/// registers that only feed other registers, take effect in the next
+/// evaluation, in which registers and coroutines read them from the beginning
+/// of the evaluation anyway.
+void ModuleLowering::collectObservedValues() {
+  SmallVector<Value> worklist;
+  auto observeSignal = [&](Value ref) {
+    auto *signalOp = getRootSignalOp(ref);
+    if (!signalOp) {
+      // Conservatively observe all values if a reference does not resolve to
+      // a signal.
+      return false;
+    }
+    observedSignals.insert(signalOp);
+    return true;
+  };
+
+  // Collect the roots of the observed values.
+  bool observeAll = false;
+  SmallVector<Value> roots;
+  // Clocks lowered in the `Clock` phase are checked for changes at the end of
+  // the evaluation instead. See `lowerClockChecks`.
+  auto addClockRoot = [&](Value clock) {
+    if (clock && getClockPhase(clock) != Phase::Clock)
+      roots.push_back(clock);
+  };
+  for (auto &op : moduleOp.getOps()) {
+    // Drives in the module are only applied at the end of an evaluation, and
+    // may use the values of signals and coroutine results from the beginning
+    // of the evaluation. All readers of the signal, including registers and
+    // coroutines, would observe an outdated value if no further evaluation
+    // followed. Hence the driven values are observed, or checked for changes
+    // at the end of the evaluation if they can be computed again then.
+    if (isa<llhd::DriveOp, llhd::AssignOp>(op)) {
+      if (!getRootSignalOp(op.getOperand(0)))
+        observeAll = true;
+      for (auto operand : op.getOperands().drop_front())
+        if (!signals::isSupportedType(operand.getType()) ||
+            !canLowerInClockPhase(operand))
+          roots.push_back(operand);
       continue;
+    }
+    if (auto stateOp = dyn_cast<StateOp>(op)) {
+      addClockRoot(stateOp.getClock());
+      continue;
+    }
+    if (auto dpiOp = dyn_cast<sim::DPICallOp>(op)) {
+      if (dpiOp.getClock())
+        addClockRoot(dpiOp.getClock());
+      else
+        llvm::append_range(roots, dpiOp->getOperands());
+      continue;
+    }
+    if (auto writeOp = dyn_cast<MemoryWritePortOp>(op)) {
+      addClockRoot(writeOp.getClock());
+      continue;
+    }
+    if (auto triggeredOp = dyn_cast<hw::TriggeredOp>(op)) {
+      addClockRoot(triggeredOp.getTrigger());
+      continue;
+    }
+    if (auto terminateOp = dyn_cast<sim::ClockedTerminateOp>(op)) {
+      addClockRoot(terminateOp.getClock());
+      continue;
+    }
+    // Coroutines observe the arguments they are sensitive to. Other arguments
+    // are only read when the coroutine runs, and coroutines only run when
+    // woken up by their sensitivity or their wakeup time.
+    // Values that coroutines are sensitive to are checked for changes at the
+    // end of the evaluation, like clocks, if they can be computed again from
+    // the states and signals. See `lowerClockChecks`.
+    if (auto instanceOp = dyn_cast<CoroutineInstanceOp>(op)) {
+      auto mask = instanceOp.getSensitivityMask();
+      for (auto [index, arg] : llvm::enumerate(instanceOp.getArgs()))
+        if ((index >= mask.size() || mask[index]) &&
+            (isa<llhd::RefType>(arg.getType()) || !canLowerInClockPhase(arg)))
+          roots.push_back(arg);
+      continue;
+    }
+    if (isa<hw::OutputOp, TapOp>(op)) {
+      llvm::append_range(roots, op.getOperands());
+      continue;
+    }
+    // Other ops with side effects execute in every evaluation and observe all
+    // of their operands.
+    if (!mlir::isMemoryEffectFree(&op) &&
+        !isa<llhd::SignalOp, MemoryOp, MemoryReadPortOp>(op))
+      llvm::append_range(roots, op.getOperands());
+  }
+
+  if (observeAll) {
+    moduleOp.walk([&](Operation *op) {
+      for (auto result : op->getResults())
+        observedValues.insert(result);
+      if (isa<llhd::SignalOp>(op))
+        observedSignals.insert(op);
+    });
+    return;
+  }
+
+  // Propagate observation through the fan-in cones of the roots.
+  worklist = std::move(roots);
+  while (!worklist.empty()) {
+    auto value = worklist.pop_back_val();
+    if (!value || !observedValues.insert(value).second)
+      continue;
+    if (isa<llhd::RefType>(value.getType())) {
+      if (!observeSignal(value))
+        observeAll = true;
+      continue;
+    }
+    auto *op = value.getDefiningOp();
+    if (!op || isa<StateOp, CoroutineInstanceOp>(op))
+      continue;
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(op)) {
+      if (!observeSignal(probeOp.getSignal()))
+        observeAll = true;
+      continue;
+    }
     worklist.append(op->operand_begin(), op->operand_end());
+  }
+  if (observeAll) {
+    observedValues.clear();
+    observedSignals.clear();
+    moduleOp.walk([&](Operation *op) {
+      for (auto result : op->getResults())
+        observedValues.insert(result);
+      if (isa<llhd::SignalOp>(op))
+        observedSignals.insert(op);
+    });
   }
 }
 
@@ -735,6 +953,8 @@ LogicalResult ModuleLowering::lowerPendingSignalUpdates() {
     builder.setInsertionPoint(ifApplyOp.thenYield());
     if (isElementwise) {
       auto changed = signals::emitApplyPendingElements(builder, loc, storage);
+      if (!isObserved(op))
+        continue;
       auto ifChangedOp = scf::IfOp::create(builder, loc, changed, false);
       builder.setInsertionPoint(ifChangedOp.thenYield());
       requestDelta(builder, loc);
@@ -756,6 +976,8 @@ LogicalResult ModuleLowering::lowerPendingSignalUpdates() {
     }
     StateWriteOp::create(builder, loc, storage.value, newValue);
     StateWriteOp::create(builder, loc, storage.mask, zeroMask);
+    if (!isObserved(op))
+      continue;
     auto changed = signals::emitChanged(builder, loc, oldValue, newValue);
     auto ifChangedOp = scf::IfOp::create(builder, loc, changed, false);
     builder.setInsertionPoint(ifChangedOp.thenYield());
@@ -826,18 +1048,44 @@ LogicalResult ModuleLowering::lowerCoroutineSignalArgs(
   defineOp.walk(
       [&](CoroutineYieldOp yieldOp) { argBlocks.insert(yieldOp.getDest()); });
 
+  // Determine the signal arguments whose changes no one observes within a
+  // time step, if the coroutine is only used by instances in this module. Their
+  // drives do not request another evaluation of the model.
+  SmallVector<bool> quietArgs(argTypes.size(), false);
+  if (auto uses = SymbolTable::getSymbolUses(defineOp, moduleOp->getParentOp());
+      uses && llvm::all_of(*uses, [&](auto use) {
+        return isa<CoroutineInstanceOp>(use.getUser()) &&
+               use.getUser()->getParentOp() == moduleOp;
+      })) {
+    for (auto [index, type] : llvm::enumerate(argTypes))
+      quietArgs[index] = isa<llhd::RefType>(type);
+    for (auto use : *uses) {
+      auto instanceOp = cast<CoroutineInstanceOp>(use.getUser());
+      for (auto [index, arg] : llvm::enumerate(instanceOp.getArgs())) {
+        if (index >= quietArgs.size() || !quietArgs[index])
+          continue;
+        auto *signalOp = getRootSignalOp(arg);
+        if (!signalOp || isObserved(signalOp))
+          quietArgs[index] = false;
+      }
+    }
+  }
+
   // Expand the signal arguments of these blocks.
   DenseMap<Value, SignalStorage> expandedArgs;
+  DenseSet<Value> quietExpandedArgs;
   SmallVector<BlockArgument> oldArgs;
   for (auto *block : argBlocks) {
     unsigned pos = 0;
-    for (auto type : argTypes) {
+    for (auto [argIndex, type] : llvm::enumerate(argTypes)) {
       auto refType = dyn_cast<llhd::RefType>(type);
       if (!refType) {
         ++pos;
         continue;
       }
       auto oldArg = block->getArgument(pos);
+      if (quietArgs[argIndex])
+        quietExpandedArgs.insert(oldArg);
       auto loc = oldArg.getLoc();
       auto types = getSignalStorageTypes(refType);
       SmallVector<Value, 6> states;
@@ -930,7 +1178,8 @@ LogicalResult ModuleLowering::lowerCoroutineSignalArgs(
       builder.setInsertionPoint(ifOp.thenYield());
     }
     signals::emitDrive(builder, loc, arcContext, storage, projections, value,
-                       delay);
+                       delay, /*changeFlag=*/{},
+                       /*notifyChange=*/!quietExpandedArgs.contains(root));
     op->erase();
   }
 
@@ -1285,36 +1534,18 @@ LogicalResult OpLowering::lowerStateful(
   }
 
   // Compute the transfer function and write its results to the state's storage.
-  // If a clock is derived from the state, a change of its value requests
-  // another evaluation in the same time step, in which the clock observes the
-  // new value.
+  // Clocks derived from the state observe the new value in another evaluation,
+  // which `lowerClockChecks` requests if the clock changes.
   auto loweredResults = createMapping(loweredInputs);
-  for (auto [state, value, result] :
-       llvm::zip(states, loweredResults, results)) {
-    Value prevValue;
-    if (module.clockSources.contains(result))
-      prevValue = StateReadOp::create(module.builder, value.getLoc(), state);
+  for (auto [state, value] : llvm::zip(states, loweredResults))
     StateWriteOp::create(module.builder, value.getLoc(), state, value);
-    if (!prevValue)
-      continue;
-    if (isa<seq::ClockType>(value.getType())) {
-      prevValue =
-          seq::FromClockOp::create(module.builder, value.getLoc(), prevValue);
-      value = seq::FromClockOp::create(module.builder, value.getLoc(), value);
-    }
-    auto changed =
-        signals::emitChanged(module.builder, value.getLoc(), prevValue, value);
-    auto ifChangedOp =
-        scf::IfOp::create(module.builder, value.getLoc(), changed, false);
-    OpBuilder::InsertionGuard guard(module.builder);
-    module.builder.setInsertionPoint(ifChangedOp.thenYield());
-    module.requestDelta(module.builder, value.getLoc());
-  }
 
   // Coroutines observe the values of states before they are updated. Request
   // another evaluation in the same time step, such that they observe the
   // updated values.
-  if (module.hasCoroutines)
+  if (module.hasCoroutines && llvm::any_of(results, [&](Value result) {
+        return module.isObserved(result);
+      }))
     module.requestDelta(module.builder, ifClockOp.getLoc());
 
   // Since we just wrote the new state value to storage, insert read ops just
@@ -1563,12 +1794,18 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
       // the entire signal. Drives of such signals by the coroutine request a
       // re-evaluation themselves, but are not marked as active changes.
       if (!signals::isElementwise(sigOp.getType().getNestedType()))
-        signalSnapshots.push_back({storage.value, inputs.back()});
+        if (module.isObserved(sigOp.getOperation()))
+          signalSnapshots.push_back({storage.value, inputs.back()});
       llvm::append_range(callArgs, storage.getStates());
       continue;
     }
     inputs.push_back(lowerValue(input, Phase::Old));
     callArgs.push_back(inputs.back());
+    auto index = inputs.size() - 1;
+    if (!initial && inputs.back() && module.canLowerInClockPhase(input) &&
+        (index >= op.getSensitivityMask().size() ||
+         op.getSensitivityMask()[index]))
+      module.checkedValues.push_back(inputs.back());
   }
   if (initial)
     return success();
@@ -1697,7 +1934,8 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
       auto newValue = call.getResult(2 + index);
       auto oldValue = StateReadOp::create(module.builder, loc, slot);
       StateWriteOp::create(module.builder, loc, slot, newValue);
-      if (!signals::isSupportedType(newValue.getType()))
+      if (!signals::isSupportedType(newValue.getType()) ||
+          !module.isObserved(op.getResult(index)))
         continue;
       Value changed =
           signals::emitChanged(module.builder, loc, oldValue, newValue);
@@ -2120,6 +2358,16 @@ LogicalResult OpLowering::lowerDrive(Operation *op, Value signal, Value value,
       (!constDelay && !loweredDelay))
     return failure();
 
+  // The driven value and enable may depend on the values of signals and
+  // coroutine results at the beginning of the evaluation. Check them for
+  // changes at the end of the evaluation, which requests another evaluation
+  // that drives the signal again. See `lowerClockChecks`.
+  for (auto [operand, lowered] :
+       {std::pair{value, loweredValue}, std::pair{enable, loweredEnable}})
+    if (operand && signals::isSupportedType(operand.getType()) &&
+        module.canLowerInClockPhase(operand))
+      module.checkedValues.push_back(lowered);
+
   auto type = rootOp.getType().getNestedType();
   if (!signals::isSupportedType(type) ||
       !signals::isSupportedType(loweredValue.getType()))
@@ -2177,7 +2425,8 @@ LogicalResult OpLowering::lowerDrive(Operation *op, Value signal, Value value,
   }
   signals::emitDrive(builder, loc, module.arcContext,
                      module.getSignalStorage(rootOp), projections, loweredValue,
-                     delayInt, module.activeChangeFlag);
+                     delayInt, module.activeChangeFlag,
+                     /*notifyChange=*/module.isObserved(rootOp.getOperation()));
   return success();
 }
 
@@ -2188,9 +2437,12 @@ LogicalResult OpLowering::lowerDrive(Operation *op, Value signal, Value value,
 scf::IfOp OpLowering::createIfClockOp(Value clock) {
   auto &posedge = module.loweredPosedges[clock];
   if (!posedge) {
-    auto loweredClock = lowerValue(clock, module.getClockPhase(clock));
+    auto phase = module.getClockPhase(clock);
+    auto loweredClock = lowerValue(clock, phase);
     if (!loweredClock)
       return {};
+    if (phase == Phase::Clock)
+      module.clockPhaseClocks.push_back(loweredClock);
     posedge = module.detectPosedge(loweredClock);
   }
   return createOrReuseIf(module.builder, posedge, false);

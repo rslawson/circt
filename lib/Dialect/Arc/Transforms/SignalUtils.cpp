@@ -532,7 +532,7 @@ static void emitIfChanged(OpBuilder &builder, Location loc, Value arcContext,
 static void emitElementDrive(OpBuilder &builder, Location loc, Value arcContext,
                              const SignalStorage &storage,
                              ArrayRef<Projection> projections, Value value,
-                             Value delay, Value changeFlag) {
+                             Value delay, Value changeFlag, bool notifyChange) {
   auto arrayType =
       cast<hw::ArrayType>(cast<StateType>(storage.value.getType()).getType());
   auto elementType = arrayType.getElementType();
@@ -545,8 +545,9 @@ static void emitElementDrive(OpBuilder &builder, Location loc, Value arcContext,
     auto oldPart = project(builder, loc, oldElement, rest);
     auto newElement = inject(builder, loc, oldElement, rest, value);
     StateWriteElementOp::create(builder, loc, storage.value, index, newElement);
-    emitIfChanged(builder, loc, arcContext,
-                  emitChanged(builder, loc, oldPart, value), changeFlag);
+    if (notifyChange)
+      emitIfChanged(builder, loc, arcContext,
+                    emitChanged(builder, loc, oldPart, value), changeFlag);
     return;
   }
 
@@ -611,11 +612,11 @@ static void emitElementDrive(OpBuilder &builder, Location loc, Value arcContext,
 void signals::emitDrive(OpBuilder &builder, Location loc, Value arcContext,
                         const SignalStorage &storage,
                         ArrayRef<Projection> projections, Value value,
-                        Value delay, Value changeFlag) {
+                        Value delay, Value changeFlag, bool notifyChange) {
   auto type = cast<StateType>(storage.value.getType()).getType();
   if (isElementAccess(storage, projections))
     return emitElementDrive(builder, loc, arcContext, storage, projections,
-                            value, delay, changeFlag);
+                            value, delay, changeFlag, notifyChange);
 
   // Immediately update the signal value if the drive has no delay, and request
   // a re-evaluation of the model if the value changed.
@@ -624,8 +625,9 @@ void signals::emitDrive(OpBuilder &builder, Location loc, Value arcContext,
     auto oldPart = project(builder, loc, oldValue, projections);
     auto newValue = inject(builder, loc, oldValue, projections, value);
     StateWriteOp::create(builder, loc, storage.value, newValue);
-    emitIfChanged(builder, loc, arcContext,
-                  emitChanged(builder, loc, oldPart, value), changeFlag);
+    if (notifyChange)
+      emitIfChanged(builder, loc, arcContext,
+                    emitChanged(builder, loc, oldPart, value), changeFlag);
     return;
   }
 
