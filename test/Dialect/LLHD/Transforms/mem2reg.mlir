@@ -957,6 +957,28 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
   }
 }
 
+// References to global signals do not change across waits and are not
+// captured as block arguments.
+llhd.global_signal @AssertionsEnabled : i1
+// CHECK-LABEL: @GlobalSignalAcrossWait
+hw.module @GlobalSignalAcrossWait(in %u: i1) {
+  %true = hw.constant true
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: [[G:%.+]] = llhd.get_global_signal @AssertionsEnabled
+    // CHECK-NEXT: llhd.assign [[G]], %u
+    // CHECK-NEXT: llhd.wait (%u : i1), ^[[BB1:.+]]
+    // CHECK-NEXT: ^[[BB1]]:
+    // CHECK-NEXT: llhd.assign [[G]], %true
+    %0 = llhd.get_global_signal @AssertionsEnabled : <i1>
+    llhd.assign %0, %u : i1
+    llhd.wait (%u : i1), ^bb1
+  ^bb1:
+    llhd.assign %0, %true : i1
+    llhd.halt
+  }
+}
+
 func.func private @use_i8(%arg0: i8)
 func.func private @use_i32(%arg0: i32)
 func.func private @use_i42(%arg0: i42)
