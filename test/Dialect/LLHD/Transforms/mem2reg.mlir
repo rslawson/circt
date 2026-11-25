@@ -694,13 +694,16 @@ hw.module @ConditionalProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %w
     // CHECK-NEXT: llhd.halt
     llhd.halt
   }
+  // Use a separate signal, since promoting projected drives of a signal driven
+  // by another process would override the drives of that process.
+  %b = llhd.sig %u : <!hw.array<4xi42>>
   // CHECK: llhd.process
   llhd.process {
-    // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
+    // CHECK-NEXT: [[A:%.+]] = llhd.prb %b
     // CHECK-NOT: llhd.sig.array_get
-    %1 = llhd.sig.array_get %a[%i] : <!hw.array<4xi42>>
+    %1 = llhd.sig.array_get %b[%i] : <!hw.array<4xi42>>
     // CHECK-NEXT: [[DRV1:%.+]] = comb.mux %q, %u, [[A]]
-    llhd.assign %a, %u if %q : !hw.array<4xi42>
+    llhd.assign %b, %u if %q : !hw.array<4xi42>
     // CHECK-NEXT: [[TMP:%.+]] = hw.array_get [[DRV1]][%i]
     // CHECK-NEXT: [[FIELD2:%.+]] = comb.mux %r, %v, [[TMP]]
     // CHECK-NEXT: [[DRV2:%.+]] = hw.array_inject [[DRV1]][%i], [[FIELD2]]
@@ -712,11 +715,11 @@ hw.module @ConditionalProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %w
     llhd.assign %1, %w if %s : i42
     // CHECK-NEXT: call @use_array_i42([[DRV3]])
     // CHECK-NEXT: call @use_i42([[FIELD3]])
-    %2 = llhd.prb %a : !hw.array<4xi42>
+    %2 = llhd.prb %b : !hw.array<4xi42>
     %3 = llhd.prb %1 : i42
     func.call @use_array_i42(%2) : (!hw.array<4xi42>) -> ()
     func.call @use_i42(%3) : (i42) -> ()
-    // CHECK-NEXT: llhd.assign %a, [[DRV3]] if [[ENABLE3]]
+    // CHECK-NEXT: llhd.assign %b, [[DRV3]] if [[ENABLE3]]
     // CHECK-NEXT: llhd.halt
     llhd.halt
   }
@@ -884,7 +887,14 @@ hw.module @BasicStructExtract(in %u: !hw.struct<f: i42>, in %v: i42, in %q: i1) 
 
 // CHECK-LABEL: @CombCreateDynamicInject
 hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
+  // Use a separate signal for each process, since promoting projected drives
+  // of a signal driven by another process would override the drives of that
+  // process.
   %a = llhd.sig %u : <i42>
+  %b = llhd.sig %u : <i42>
+  %c = llhd.sig %u : <i42>
+  %d = llhd.sig %u : <i42>
+  %e = llhd.sig %u : <i42>
 
   // offset = 0
   // CHECK: llhd.process
@@ -906,11 +916,11 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
     // CHECK-NEXT: [[TMP1:%.+]] = comb.extract %u from 30 : (i42) -> i12
     // CHECK-NEXT: [[TMP2:%.+]] = comb.extract %u from 0 : (i42) -> i20
     // CHECK-NEXT: [[TMP3:%.+]] = comb.concat [[TMP1]], %v, [[TMP2]] : i12, i10, i20
-    // CHECK-NEXT: llhd.assign %a, [[TMP3]]
+    // CHECK-NEXT: llhd.assign %b, [[TMP3]]
     // CHECK-NEXT: llhd.halt
     %c20_i6 = hw.constant 20 : i6
-    %1 = llhd.sig.extract %a from %c20_i6 : <i42> -> <i10>
-    llhd.assign %a, %u : i42
+    %1 = llhd.sig.extract %b from %c20_i6 : <i42> -> <i10>
+    llhd.assign %b, %u : i42
     llhd.assign %1, %v : i10
     llhd.halt
   }
@@ -920,11 +930,11 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
   llhd.process {
     // CHECK-NEXT: [[TMP1:%.+]] = comb.extract %u from 0 : (i42) -> i32
     // CHECK-NEXT: [[TMP2:%.+]] = comb.concat %v, [[TMP1]] : i10, i32
-    // CHECK-NEXT: llhd.assign %a, [[TMP2]]
+    // CHECK-NEXT: llhd.assign %c, [[TMP2]]
     // CHECK-NEXT: llhd.halt
     %c32_i6 = hw.constant 32 : i6
-    %1 = llhd.sig.extract %a from %c32_i6 : <i42> -> <i10>
-    llhd.assign %a, %u : i42
+    %1 = llhd.sig.extract %c from %c32_i6 : <i42> -> <i10>
+    llhd.assign %c, %u : i42
     llhd.assign %1, %v : i10
     llhd.halt
   }
@@ -935,11 +945,11 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
     // CHECK-NEXT: [[TMP1:%.+]] = comb.extract %v from 0 : (i10) -> i5
     // CHECK-NEXT: [[TMP2:%.+]] = comb.extract %u from 0 : (i42) -> i37
     // CHECK-NEXT: [[TMP3:%.+]] = comb.concat [[TMP1]], [[TMP2]] : i5, i37
-    // CHECK-NEXT: llhd.assign %a, [[TMP3]]
+    // CHECK-NEXT: llhd.assign %d, [[TMP3]]
     // CHECK-NEXT: llhd.halt
     %c37_i6 = hw.constant 37 : i6
-    %1 = llhd.sig.extract %a from %c37_i6 : <i42> -> <i10>
-    llhd.assign %a, %u : i42
+    %1 = llhd.sig.extract %d from %c37_i6 : <i42> -> <i10>
+    llhd.assign %d, %u : i42
     llhd.assign %1, %v : i10
     llhd.halt
   }
@@ -947,12 +957,92 @@ hw.module @CombCreateDynamicInject(in %u: i42, in %v: i10, in %q: i1) {
   // offset >= 42
   // CHECK: llhd.process
   llhd.process {
-    // CHECK-NEXT: llhd.assign %a, %u
+    // CHECK-NEXT: llhd.assign %e, %u
     // CHECK-NEXT: llhd.halt
     %c42_i6 = hw.constant 42 : i6
-    %1 = llhd.sig.extract %a from %c42_i6 : <i42> -> <i10>
-    llhd.assign %a, %u : i42
+    %1 = llhd.sig.extract %e from %c42_i6 : <i42> -> <i10>
+    llhd.assign %e, %u : i42
     llhd.assign %1, %v : i10
+    llhd.halt
+  }
+}
+
+// Equivalent projections in different blocks are merged into one projection
+// outside the process, which then becomes a slot of its own. This avoids
+// promoting the entire signal, which would drive all of it and override the
+// drives of the other bits by the other process.
+// CHECK-LABEL: @MergeEquivalentProjections
+hw.module @MergeEquivalentProjections(in %u: i4, in %v: i4, in %q: i1) {
+  %delta = llhd.constant_time <0ns, 1d>
+  %c0_i3 = hw.constant 0 : i3
+  %c4_i3 = hw.constant 4 : i3
+  %c0_i8 = hw.constant 0 : i8
+  %a = llhd.sig %c0_i8 : <i8>
+  // CHECK: [[LO:%.+]] = llhd.sig.extract %a from %c0_i3
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.prb
+    // CHECK-NOT: llhd.sig.extract
+    cf.cond_br %q, ^bb1, ^bb2
+  ^bb1:
+    %0 = llhd.sig.extract %a from %c0_i3 : <i8> -> <i4>
+    llhd.drv %0, %u after %delta : i4
+    cf.br ^bb3
+  ^bb2:
+    %1 = llhd.sig.extract %a from %c0_i3 : <i8> -> <i4>
+    llhd.drv %1, %v after %delta : i4
+    cf.br ^bb3
+  ^bb3:
+    // CHECK: ^bb3([[TMP:%.+]]: i4):
+    // CHECK: llhd.drv [[LO]], [[TMP]] after
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+  // CHECK: [[HI:%.+]] = llhd.sig.extract %a from %c-4_i3
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.prb
+    // CHECK-NOT: llhd.sig.extract
+    cf.cond_br %q, ^bb1, ^bb2
+  ^bb1:
+    %0 = llhd.sig.extract %a from %c4_i3 : <i8> -> <i4>
+    llhd.drv %0, %v after %delta : i4
+    cf.br ^bb3
+  ^bb2:
+    %1 = llhd.sig.extract %a from %c4_i3 : <i8> -> <i4>
+    llhd.drv %1, %u after %delta : i4
+    cf.br ^bb3
+  ^bb3:
+    // CHECK: ^bb3([[TMP:%.+]]: i4):
+    // CHECK: llhd.drv [[HI]], [[TMP]] after
+    // CHECK-NEXT: llhd.halt
+    llhd.halt
+  }
+}
+
+// Projected drives of a slot are not promoted if the signal is also driven
+// outside the process. Promotion would turn them into a drive of the entire
+// slot, which would override the concurrent drive of the other bits.
+// CHECK-LABEL: @NoPromotionOfProjectedDrivesWithOtherDrivers
+hw.module @NoPromotionOfProjectedDrivesWithOtherDrivers(in %u: i4) {
+  %delta = llhd.constant_time <0ns, 1d>
+  %c0_i3 = hw.constant 0 : i3
+  %c4_i3 = hw.constant 4 : i3
+  %c0_i8 = hw.constant 0 : i8
+  %a = llhd.sig %c0_i8 : <i8>
+  %0 = llhd.sig.extract %a from %c4_i3 : <i8> -> <i4>
+  llhd.drv %0, %u after %delta : i4
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: [[A:%.+]] = llhd.prb %a
+    // CHECK-NEXT: [[LO:%.+]] = llhd.sig.extract %a from %c0_i3
+    // CHECK-NEXT: [[TMP:%.+]] = comb.extract [[A]] from 0
+    // CHECK-NEXT: llhd.drv [[LO]], [[TMP]] after
+    // CHECK-NEXT: llhd.halt
+    %1 = llhd.prb %a : i8
+    %2 = llhd.sig.extract %a from %c0_i3 : <i8> -> <i4>
+    %3 = comb.extract %1 from 0 : (i8) -> i4
+    llhd.drv %2, %3 after %delta : i4
     llhd.halt
   }
 }
