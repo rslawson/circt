@@ -1882,3 +1882,64 @@ hw.module @MixedDelaysOnDisjointSlots(in %v: i8, in %w: i8) {
     llhd.halt
   }
 }
+
+// Signals local to a coroutine that are only assigned immediately keep their
+// value across waits, since nothing else can observe them.
+// CHECK-LABEL: llhd.coroutine @CoroutineLocalAcrossWait
+llhd.coroutine @CoroutineLocalAcrossWait(%arg0: i32, %arg1: !llhd.ref<i32>) {
+  // CHECK-NOT: llhd.sig
+  // CHECK: llhd.wait delay {{%.+}}, ^bb1(%arg1 : !llhd.ref<i32>)
+  // CHECK: ^bb1([[REF:%.+]]: !llhd.ref<i32>):
+  // CHECK-NEXT: [[T:%.+]] = llhd.constant_time
+  // CHECK-NEXT: llhd.drv [[REF]], %arg0 after [[T]]
+  %c0_i32 = hw.constant 0 : i32
+  %local = llhd.sig %c0_i32 : <i32>
+  llhd.assign %local, %arg0 : i32
+  %delay = llhd.constant_time <1ns, 0d>
+  llhd.wait delay %delay, ^bb1
+^bb1:
+  %0 = llhd.prb %local : i32
+  %t = llhd.constant_time <0ns, 1d>
+  llhd.drv %arg1, %0 after %t : i32
+  llhd.return
+}
+
+// Signals local to a coroutine with delayed drives are driven before and
+// probed after waits.
+// CHECK-LABEL: llhd.coroutine @CoroutineLocalDelayedAcrossWait
+llhd.coroutine @CoroutineLocalDelayedAcrossWait(%arg0: i32, %arg1: !llhd.ref<i32>) {
+  // CHECK: [[SIG:%.+]] = llhd.sig
+  // CHECK: llhd.drv [[SIG]]
+  // CHECK: llhd.wait
+  // CHECK: llhd.prb
+  %c0_i32 = hw.constant 0 : i32
+  %local = llhd.sig %c0_i32 : <i32>
+  %t = llhd.constant_time <0ns, 1d>
+  llhd.drv %local, %arg0 after %t : i32
+  %delay = llhd.constant_time <1ns, 0d>
+  llhd.wait delay %delay, ^bb1
+^bb1:
+  %0 = llhd.prb %local : i32
+  llhd.drv %arg1, %0 after %t : i32
+  llhd.return
+}
+
+// Signals local to a coroutine without an initial value start out as zero,
+// such as the uninitialized local variables of functions inlined into tasks.
+// CHECK-LABEL: llhd.coroutine @CoroutineLocalUninitialized
+llhd.coroutine @CoroutineLocalUninitialized(%arg0: i1, %arg1: !llhd.ref<i2>) {
+  // CHECK-NOT: llhd.sig
+  // CHECK-NOT: llhd.prb
+  // CHECK: [[ZERO:%.+]] = hw.constant 0 : i2
+  // CHECK: [[HIGH:%.+]] = comb.extract [[ZERO]] from 1 : (i2) -> i1
+  // CHECK: [[VALUE:%.+]] = comb.concat [[HIGH]], %arg0 : i1, i1
+  // CHECK: llhd.drv %arg1, [[VALUE]]
+  %local = llhd.sig : <i2>
+  %c0_i1 = hw.constant 0 : i1
+  %bit = llhd.sig.extract %local from %c0_i1 : <i2> -> <i1>
+  llhd.assign %bit, %arg0 : i1
+  %0 = llhd.prb %local : i2
+  %t = llhd.constant_time <0ns, 1d>
+  llhd.drv %arg1, %0 after %t : i2
+  llhd.return
+}

@@ -954,6 +954,14 @@ struct Promoter {
   /// The slot currently being analyzed and rewritten. The lattice and all
   /// per-slot methods operate relative to this value.
   Value currentSlot;
+  /// Whether the definitions of the current slot propagate across suspension
+  /// points. See `survivesSuspension`.
+  bool currentSlotSurvivesSuspension = false;
+  bool survivesSuspension(Value slot);
+  /// Whether a block exit suspends execution for the current slot.
+  bool suspends(BlockExit *exit) const {
+    return exit->suspends && !currentSlotSurvivesSuspension;
+  }
 
   /// One `llhd.constant_time` op per block, shared by every drive the pass
   /// inserts at that block's terminator regardless of which slot triggered the
@@ -1000,9 +1008,11 @@ LogicalResult Promoter::promote() {
   populateSlotOps();
   for (auto slot : slots) {
     currentSlot = slot;
+    currentSlotSurvivesSuspension = survivesSuspension(slot);
     promoteSlot();
   }
   currentSlot = {};
+  currentSlotSurvivesSuspension = false;
 
   // Drop region-local signal declarations that are no longer probed.
   for (auto *signalOp : localSignals)
@@ -1012,6 +1022,38 @@ LogicalResult Promoter::promote() {
   pruner.eraseNow();
 
   return success();
+}
+
+/// Check whether a reference is only probed and assigned immediately, through
+/// projections or directly.
+static bool hasOnlyImmediateAccesses(Value ref) {
+  SmallVector<Value> worklist;
+  worklist.push_back(ref);
+  while (!worklist.empty()) {
+    for (auto *user : worklist.pop_back_val().getUsers()) {
+      if (isa<DriveOp>(user))
+        return false;
+      if (isa<SigExtractOp, SigArrayGetOp, SigArraySliceOp, SigStructExtractOp>(
+              user))
+        worklist.push_back(user->getResult(0));
+    }
+  }
+  return true;
+}
+
+/// Check whether a slot keeps its value across suspension points of the
+/// region. This is the case for signals local to a coroutine that are only
+/// probed and assigned immediately: no other process can observe them, and the
+/// coroutine cannot be re-entered while suspended. Such signals hold the local
+/// variables of tasks that wait. Their definitions propagate across suspension
+/// points like across branches, rather than being driven and probed again.
+bool Promoter::survivesSuspension(Value slot) {
+  if (!isa<CoroutineOp>(region.getParentOp()))
+    return false;
+  auto signalOp = slot.getDefiningOp<SignalOp>();
+  if (!signalOp || signalOp->getParentRegion() != &region)
+    return false;
+  return hasOnlyImmediateAccesses(slot);
 }
 
 /// Run the lattice analysis and transformation pipeline for `currentSlot`.
@@ -1228,8 +1270,16 @@ void Promoter::computeLiveOutWait() {
 void Promoter::captureAcrossWait() {
   if (!dominance || !liveness)
     return;
-  for (Value v : liveOutWait)
+  for (Value v : liveOutWait) {
+    // References to slots that keep their value across suspension points
+    // remain valid after the wait.
+    if (promotable.contains(v)) {
+      auto slot = projections.lookup(v);
+      if (survivesSuspension(slot ? slot : v))
+        continue;
+    }
     llhd::captureAcrossWait(v, waitOps, *liveness, *dominance);
+  }
 }
 
 //===----------------------------------------------------------------------===//
@@ -1341,10 +1391,19 @@ void Promoter::constructLattice() {
         if (op->getResult(0) != currentSlot)
           continue;
         Def *def = nullptr;
-        // Only signals have an initial value.
-        if (auto signalOp = dyn_cast<SignalOp>(op))
-          if (auto init = signalOp.getInit())
+        // Only signals have an initial value. Signals local to a coroutine
+        // without an initial value start out as zero, rather than being probed
+        // after their declaration.
+        if (auto signalOp = dyn_cast<SignalOp>(op)) {
+          if (auto init = signalOp.getInit()) {
             def = lattice->createDef(init, DriveCondition::never());
+          } else if (currentSlotSurvivesSuspension) {
+            OpBuilder builder(signalOp);
+            auto zero = createZeroValue(builder, signalOp.getLoc(),
+                                        getStoredType(currentSlot));
+            def = lattice->createDef(zero, DriveCondition::never());
+          }
+        }
         auto *node = lattice->createNode<SlotNode>(op, def, valueBefore,
                                                    lattice->createValue());
         valueBefore = node->valueAfter;
@@ -1430,7 +1489,7 @@ void Promoter::propagateBackward(LatticeNode *node) {
 
   // Block exits merge any needed definitions from their successors.
   if (auto *exit = dyn_cast<BlockExit>(node)) {
-    if (exit->suspends)
+    if (suspends(exit))
       return;
     bool needed = false;
     for (auto *successor : exit->successors)
@@ -1558,7 +1617,7 @@ void Promoter::propagateForward(LatticeNode *node, bool optimisticMerges,
     Block *slotBlock = currentSlot.getDefiningOp()->getBlock();
     bool slotDominates = dominance.dominates(slotBlock, entry->block);
     bool anyPredSuspends =
-        llvm::any_of(entry->predecessors, [](auto *p) { return p->suspends; });
+        llvm::any_of(entry->predecessors, [&](auto *p) { return suspends(p); });
 
     auto mergeFlavor = [&](bool delayed) -> Def * {
       if (!slotDominates || anyPredSuspends)
@@ -1899,7 +1958,7 @@ void Promoter::insertDrives(BlockExit *node) {
     Def *reachingDef = node->valueBefore->getReachingDef(delayed);
     if (!reachingDef || reachingDef->condition.isNever())
       return;
-    if (!node->suspends && !node->successors.empty() &&
+    if (!suspends(node) && !node->successors.empty() &&
         llvm::all_of(node->successors, [&](auto *successor) {
           return successor->valueAfter->getReachingDef(delayed) != nullptr;
         }))
