@@ -258,6 +258,13 @@ function void DisplayAndSeverityBuiltins(int x, real r);
   // CHECK: moore.builtin.severity fatal [[TMP]]
   // CHECK: moore.unreachable
   if (0) $fatal(1, "%f", r);
+  // A message without a finish number is accepted as well.
+  // CHECK: [[TMP:%.+]] = moore.fmt.literal "oops"
+  // CHECK: moore.builtin.severity fatal [[TMP]]
+  // CHECK: moore.builtin.finish_message false
+  // CHECK: moore.builtin.finish 1
+  // CHECK: moore.unreachable
+  if (0) $fatal("oops");
 endfunction
 
 module LibraryBindingBuiltin;
