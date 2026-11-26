@@ -1351,3 +1351,23 @@ hw.module @ProjectionAcrossYieldCoroutineInstance(out o: !hw.array<2xi8>) {
   %p = llhd.prb %s : !hw.array<2xi8>
   hw.output %p : !hw.array<2xi8>
 }
+
+// Signals can hold arrays of strings, whose elements are compared one by one.
+// CHECK-LABEL: arc.model @StringArraySignal
+hw.module @StringArraySignal(in %a: !sim.dstring, out o: !sim.dstring) {
+  // CHECK: [[S:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!hw.array<2x!sim.dstring>>
+  // CHECK: scf.if
+  // CHECK: [[OLD:%.+]] = arc.state_read [[S]]
+  // CHECK: [[OLDE:%.+]] = hw.array_get [[OLD]][%true]
+  // CHECK: [[NEW:%.+]] = hw.array_inject [[OLD]][%true], %{{.+}}
+  // CHECK: arc.state_write [[S]] = [[NEW]]
+  // CHECK: sim.string.cmp ne [[OLDE]], %{{.+}} : !sim.dstring
+  %c1_i1 = hw.constant 1 : i1
+  %empty = sim.string.literal ""
+  %init = hw.array_create %empty, %empty : !sim.dstring
+  %s = llhd.sig %init : <!hw.array<2x!sim.dstring>>
+  %e = llhd.sig.array_get %s[%c1_i1] : <!hw.array<2x!sim.dstring>>
+  llhd.assign %e, %a : !sim.dstring
+  %p = llhd.prb %e : !sim.dstring
+  hw.output %p : !sim.dstring
+}

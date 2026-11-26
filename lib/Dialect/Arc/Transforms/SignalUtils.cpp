@@ -229,11 +229,17 @@ bool signals::isSupportedType(Type type) {
       continue;
     // Structs containing values without a bit representation, such as
     // strings, are compared field by field.
-    auto structType = dyn_cast<hw::StructType>(current);
-    if (!structType)
-      return false;
-    for (auto &field : structType.getElements())
-      worklist.push_back(field.type);
+    if (auto structType = dyn_cast<hw::StructType>(current)) {
+      for (auto &field : structType.getElements())
+        worklist.push_back(field.type);
+      continue;
+    }
+    // Arrays of such values are compared element by element.
+    if (auto arrayType = dyn_cast<hw::ArrayType>(current)) {
+      worklist.push_back(arrayType.getElementType());
+      continue;
+    }
+    return false;
   }
   return true;
 }
@@ -357,9 +363,9 @@ emitAnyElement(OpBuilder &builder, Location loc, uint64_t numElements,
 Value signals::emitChanged(OpBuilder &builder, Location loc, Value lhs,
                            Value rhs) {
   // Structs without a bit representation are compared field by field, and
-  // large arrays elementwise in a loop, rather than as huge integers. These
-  // comparisons are kept on a stack while the comparisons of their parts are
-  // emitted.
+  // large arrays and arrays without a bit representation elementwise in a
+  // loop, rather than as huge integers. These comparisons are kept on a stack
+  // while the comparisons of their parts are emitted.
   struct Comparison {
     Value lhs, rhs;
     // For structs, the next field to compare and the accumulated result of the
@@ -392,7 +398,8 @@ Value signals::emitChanged(OpBuilder &builder, Location loc, Value lhs,
       stack.push_back({lhs, rhs});
       return {};
     }
-    if (isLargeArray(lhs.getType())) {
+    if (isLargeArray(lhs.getType()) || (isa<hw::ArrayType>(lhs.getType()) &&
+                                        !hasBitRepresentation(lhs.getType()))) {
       auto arrayType = cast<hw::ArrayType>(lhs.getType());
       Comparison comparison{lhs, rhs};
       comparison.ip = builder.saveInsertionPoint();
