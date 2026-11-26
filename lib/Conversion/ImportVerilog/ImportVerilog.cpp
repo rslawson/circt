@@ -12,6 +12,7 @@
 
 #include "ImportVerilogInternals.h"
 #include "circt/Conversion/MooreToCore.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/Moore/MoorePasses.h"
 #include "circt/Dialect/Seq/SeqPasses.h"
@@ -533,6 +534,10 @@ void circt::populateLlhdToCorePipeline(
   pm.addPass(mlir::createSCFToControlFlowPass());
   pm.addPass(llhd::createInlineCallsPass());
   pm.addPass(mlir::createSymbolDCEPass());
+
+  // Promote the local variables of tasks that could not be inlined, since they
+  // may suspend execution.
+  pm.addNestedPass<llhd::CoroutineOp>(llhd::createMem2RegPass());
 
   // Simplify processes, replace signals with process results, and detect
   // registers.
