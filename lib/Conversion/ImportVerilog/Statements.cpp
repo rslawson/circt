@@ -1737,9 +1737,12 @@ struct StmtVisitor {
       severity = Severity::Fatal;
 
     if (severity) {
-      // The `$fatal` task has an optional leading verbosity argument.
+      // The `$fatal` task has an optional leading verbosity argument. Slang
+      // also accepts a message as the first argument.
       const slang::ast::Expression *verbosityExpr = nullptr;
-      if (severity == Severity::Fatal && args.size() >= 1) {
+      if (severity == Severity::Fatal && !args.empty() &&
+          args[0]->type->isIntegral() &&
+          !args[0]->as_if<slang::ast::StringLiteral>()) {
         verbosityExpr = args[0];
         args = args.subspan(1);
       }
