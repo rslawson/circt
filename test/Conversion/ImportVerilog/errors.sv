@@ -636,3 +636,11 @@ module Foo;
   // expected-error @below {{unsupported: forcing nets}}
   initial force a = 1;
 endmodule
+
+// -----
+
+module ConcurrentAssertionActionsTemporal(input logic clk, input logic a,
+                                          input logic b);
+  // expected-error @below {{unsupported: concurrent assertion with action blocks and a temporal property}}
+  assert property (@(posedge clk) a |=> b) else $display("failed");
+endmodule
