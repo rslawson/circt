@@ -447,10 +447,11 @@ endprimitive
 
 // -----
 
-module ReadMemAssoc;
-  logic [7:0] amem[int];
+module ReadMemAssocEnum;
+  typedef enum logic [1:0] {A, B} e_t;
+  e_t amem[int];
   initial begin
-    // expected-error @below {{unsupported: $readmem into associative array}}
+    // expected-error @below {{unsupported: $readmem into associative array of enumerations}}
     $readmemh("mem.data", amem);
   end
 endmodule

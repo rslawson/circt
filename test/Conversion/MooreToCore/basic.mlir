@@ -2551,6 +2551,7 @@ moore.module @ReadMem() {
   %mem3 = moore.variable : <uarray<3 x uarray<5 x uarray<4 x l32>>>>
   %qmem = moore.variable : <queue<l8, 0>>
   %emem = moore.variable : <uarray<8 x l2>>
+  %amem = moore.variable : <assoc_array<i8, i32>>
   moore.procedure initial {
     %0 = moore.constant_string "mem.data" : i64
     %1 = moore.int_to_string %0 : i64
@@ -2584,6 +2585,10 @@ moore.module @ReadMem() {
     // CHECK: [[L7:%.+]] = sim.sv.readmem %{{.+}}, [[M7]] {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !hw.array<8xi2>
     // CHECK: llhd.assign %emem, [[L7]]
     moore.builtin.readmem hex %1, %emem {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !moore.ref<uarray<8 x l2>>
+    // CHECK: [[M8:%.+]] = llhd.prb %amem
+    // CHECK: [[L8:%.+]] = sim.sv.readmem %{{.+}}, [[M8]] {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !sim.assoc_array<i8, i32>
+    // CHECK: llhd.assign %amem, [[L8]]
+    moore.builtin.readmem hex %1, %amem {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<assoc_array<i8, i32>>
     moore.return
   }
   moore.output

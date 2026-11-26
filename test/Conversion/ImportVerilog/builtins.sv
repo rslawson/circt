@@ -1848,6 +1848,7 @@ module ReadMemBuiltins;
   logic [31:0] mem3 [0:2][0:4][5:8];
   logic [7:0] memS [0:255];
   logic [7:0] qmem [$];
+  bit [7:0] amem [bit [31:0]];
   typedef enum logic [1:0] {A=0, B=1, C=2} e_t;
   e_t emem [0:7];
   typedef struct packed { logic [3:0] a; logic [3:0] b; } s_t;
@@ -1873,6 +1874,8 @@ module ReadMemBuiltins;
     $readmemh("mem.data", memS[16:31], 20, 24);
     // CHECK: moore.builtin.readmem hex %{{[0-9]+}}, %qmem {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<queue<l8, 0>>
     $readmemh("mem.data", qmem);
+    // CHECK: moore.builtin.readmem hex %{{[0-9]+}}, %amem start = %{{[0-9]+}} {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<assoc_array<i8, i32>>
+    $readmemh("mem.data", amem, 16);
     // CHECK: moore.builtin.readmem hex %{{[0-9]+}}, %emem {dimDescending = array<i1: false>, dimLows = array<i64: 0>, enumValues = array<i64: 0, 1, 2>} : !moore.ref<uarray<8 x l2>>
     $readmemh("mem.data", emem);
     // CHECK: moore.builtin.readmem hex %{{[0-9]+}}, %smem {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<uarray<8 x struct<{a: l4, b: l4}>>>

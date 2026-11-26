@@ -422,6 +422,22 @@ func.func @AssocArrays(%key: i32, %value: i8) -> (i8, i32, i32, i1, i32) {
   return %5, %6, %7, %8, %found2 : i8, i32, i32, i1, i32
 }
 
+// CHECK-LABEL: llvm.func @ReadMemAssoc
+// CHECK-SAME: (%[[MEM:.*]]: !llvm.ptr, %[[START:.*]]: i32)
+func.func @ReadMemAssoc(%mem: !sim.assoc_array<i8, i32>, %start: i32) -> !sim.assoc_array<i8, i32> {
+  // CHECK: %[[NAME:.*]] = llvm.mlir.addressof @{{.*}} : !llvm.ptr
+  // CHECK: %[[KEYBITS:.*]] = llvm.mlir.constant(32 : i32) : i32
+  // CHECK: %[[VALUEBITS:.*]] = llvm.mlir.constant(8 : i32) : i32
+  // CHECK: %[[BINARY:.*]] = llvm.mlir.constant(1 : i8) : i8
+  // CHECK: %[[START64:.*]] = llvm.sext %[[START]] : i32 to i64
+  // CHECK: %[[NOFINISH:.*]] = llvm.mlir.constant(-1 : i64) : i64
+  // CHECK: %[[RESULT:.*]] = llvm.call @arcRuntimeIR_assocReadMem(%[[MEM]], %[[NAME]], %[[KEYBITS]], %[[VALUEBITS]], %[[BINARY]], %[[START64]], %[[NOFINISH]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i8, i64, i64) -> !llvm.ptr
+  // CHECK: llvm.return %[[RESULT]]
+  %name = sim.string.literal "mem.bin"
+  %0 = sim.sv.readmem %name, %mem start = %start {dimDescending = array<i1: false>, dimLows = array<i64: 0>, isBinary = true} : !sim.assoc_array<i8, i32>
+  return %0 : !sim.assoc_array<i8, i32>
+}
+
 // CHECK-LABEL: llvm.func @FileIO
 func.func @FileIO(%fmt: !sim.fstring) {
   // CHECK: %[[NAME:.*]] = llvm.mlir.addressof @{{.*}} : !llvm.ptr

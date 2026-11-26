@@ -1597,14 +1597,16 @@ def SVReadMemOp : SimOp<"sv.readmem", [AttrSizedOperandSegments, ProceduralOp,
     hexadecimal.
 
     `dimLows` and `dimDescending` record the declared low bound and direction
-    of every unpacked dimension of the memory (outermost first).
+    of every unpacked dimension of the memory (outermost first). Queues and
+    associative arrays have a single dimension with a low bound of 0. Words
+    loaded into an associative array are stored under their address as key.
     `sliceLeft`/`sliceRight` narrow the addressable window of the highest
     dimension. When `enumValues` is present, loaded words are checked against
     it and the load stops with an error on the first mismatch.
   }];
   let arguments = (ins
     DynamicStringType:$filename,
-    AnyTypeOf<[ArrayType, QueueType]>:$memory,
+    AnyTypeOf<[ArrayType, QueueType, AssocArrayType]>:$memory,
     DefaultValuedAttr<BoolAttr, "false">:$isBinary,
     Optional<I32>:$startAddr,
     Optional<I32>:$finishAddr,
@@ -1614,7 +1616,7 @@ def SVReadMemOp : SimOp<"sv.readmem", [AttrSizedOperandSegments, ProceduralOp,
     DenseBoolArrayAttr:$dimDescending,
     OptionalAttr<DenseI64ArrayAttr>:$enumValues
   );
-  let results = (outs AnyTypeOf<[ArrayType, QueueType]>:$result);
+  let results = (outs AnyTypeOf<[ArrayType, QueueType, AssocArrayType]>:$result);
   let assemblyFormat = [{
     $filename `,` $memory
     (`start` `=` $startAddr^)? (`finish` `=` $finishAddr^)?

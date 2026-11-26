@@ -313,5 +313,13 @@ ARC_IR_EXPORT int32_t arcRuntimeIR_assocPrev(const void *array,
 /// Return 1 if two associative arrays have the same entries, and 0 otherwise.
 ARC_IR_EXPORT uint8_t arcRuntimeIR_assocEqual(const void *lhs, const void *rhs);
 
+/// Return a copy of an associative array with the words of a `$readmemh` or
+/// `$readmemb` file stored at their addresses. A negative start or finish
+/// address is not specified.
+ARC_IR_EXPORT void *
+arcRuntimeIR_assocReadMem(void *array, const char *fileName, uint32_t keyBits,
+                          uint32_t valueBits, uint8_t isBinary,
+                          int64_t startAddress, int64_t finishAddress);
+
 // NOLINTEND(readability-identifier-naming)
 #endif // CIRCT_DIALECT_ARC_RUNTIME_IRINTERFACE_H

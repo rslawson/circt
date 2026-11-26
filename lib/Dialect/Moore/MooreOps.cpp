@@ -2168,7 +2168,7 @@ LogicalResult ReadMemBIOp::verify() {
   unsigned numDims = 0;
   Type nested = ref.getNestedType();
 
-  if (isa<moore::QueueType>(nested)) {
+  if (isa<moore::QueueType, moore::AssocArrayType>(nested)) {
     numDims = 1;
   } else {
     while (auto arr = dyn_cast<moore::UnpackedArrayType>(nested)) {
@@ -2177,8 +2177,9 @@ LogicalResult ReadMemBIOp::verify() {
     }
 
     if (numDims == 0)
-      return emitOpError(
-                 "'dest' must reference an unpacked array or queue, got ")
+      return emitOpError("'dest' must reference an unpacked array, queue, or "
+                         "associative "
+                         "array, got ")
              << ref.getNestedType();
   }
   if (getDimLows().size() != numDims || getDimDescending().size() != numDims)
