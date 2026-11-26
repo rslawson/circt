@@ -65,6 +65,14 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
     pm.addNestedPass<hw::HWModuleOp>(sim::createSquashSimTriggered(opts));
   }
   pm.nestAny().addPass(arc::createLowerContextOpsPass());
+  // Optionally inline all modules first, such that the arcs are formed across
+  // module boundaries. This yields fewer, larger arcs and state updates, at
+  // the cost of compile time and memory for designs with many instances.
+  if (options.flattenModulesFirst) {
+    pm.addPass(hw::createFlattenModules());
+    pm.addPass(createCSEPass());
+    pm.addPass(createCanonicalizerPass());
+  }
   pm.addPass(arc::createLowerProcessesPass());
   {
     ConvertToArcsPassOptions opts;

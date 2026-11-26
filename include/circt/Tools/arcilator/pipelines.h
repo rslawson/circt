@@ -58,6 +58,12 @@ struct ArcConversionOptions : mlir::PassPipelineOptions<ArcConversionOptions> {
 
   Option<bool> shouldDedup{*this, "dedup", llvm::cl::desc("Deduplicate arcs"),
                            llvm::cl::init(true)};
+
+  Option<bool> flattenModulesFirst{
+      *this, "flatten-modules-first",
+      llvm::cl::desc("Inline all module instances before converting the "
+                     "modules to arcs"),
+      llvm::cl::init(false)};
 };
 void populateArcConversionPipeline(mlir::OpPassManager &pm,
                                    const ArcConversionOptions &options = {});
