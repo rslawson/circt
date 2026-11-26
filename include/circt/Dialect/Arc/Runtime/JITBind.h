@@ -62,6 +62,24 @@ struct APICallbacks {
   const char *(*fnStringSubstr)(const char *str, int32_t start, int32_t end);
   const char *(*fnStringChangeCase)(const char *str, uint8_t upper);
   uint8_t (*fnValuePlusArgsString)(const char *format, const char **value);
+  void *(*fnAssocSet)(void *array, const uint64_t *key, uint32_t keyBits,
+                      const uint64_t *value, uint32_t valueBits);
+  void *(*fnAssocSetInPlace)(void *array, const uint64_t *key, uint32_t keyBits,
+                             const uint64_t *value, uint32_t valueBits);
+  void *(*fnAssocDelete)(void *array, const uint64_t *key, uint32_t keyBits);
+  void *(*fnAssocOwn)(void *array);
+  void (*fnAssocGet)(const void *array, const uint64_t *key, uint32_t keyBits,
+                     uint64_t *value, uint32_t valueBits);
+  int32_t (*fnAssocExists)(const void *array, const uint64_t *key,
+                           uint32_t keyBits);
+  int32_t (*fnAssocSize)(const void *array);
+  int32_t (*fnAssocFirst)(const void *array, uint64_t *key, uint32_t keyBits);
+  int32_t (*fnAssocLast)(const void *array, uint64_t *key, uint32_t keyBits);
+  int32_t (*fnAssocNext)(const void *array, const uint64_t *key,
+                         uint64_t *nextKey, uint32_t keyBits);
+  int32_t (*fnAssocPrev)(const void *array, const uint64_t *key,
+                         uint64_t *prevKey, uint32_t keyBits);
+  uint8_t (*fnAssocEqual)(const void *lhs, const void *rhs);
 
   static constexpr char symNameAllocInstance[] = "arcRuntimeIR_allocInstance";
   static constexpr char symNameDeleteInstance[] = "arcRuntimeIR_deleteInstance";
@@ -98,6 +116,19 @@ struct APICallbacks {
       "arcRuntimeIR_stringChangeCase";
   static constexpr char symNameValuePlusArgsString[] =
       "arcRuntimeIR_valuePlusArgsString";
+  static constexpr char symNameAssocSet[] = "arcRuntimeIR_assocSet";
+  static constexpr char symNameAssocSetInPlace[] =
+      "arcRuntimeIR_assocSetInPlace";
+  static constexpr char symNameAssocDelete[] = "arcRuntimeIR_assocDelete";
+  static constexpr char symNameAssocOwn[] = "arcRuntimeIR_assocOwn";
+  static constexpr char symNameAssocGet[] = "arcRuntimeIR_assocGet";
+  static constexpr char symNameAssocExists[] = "arcRuntimeIR_assocExists";
+  static constexpr char symNameAssocSize[] = "arcRuntimeIR_assocSize";
+  static constexpr char symNameAssocFirst[] = "arcRuntimeIR_assocFirst";
+  static constexpr char symNameAssocLast[] = "arcRuntimeIR_assocLast";
+  static constexpr char symNameAssocNext[] = "arcRuntimeIR_assocNext";
+  static constexpr char symNameAssocPrev[] = "arcRuntimeIR_assocPrev";
+  static constexpr char symNameAssocEqual[] = "arcRuntimeIR_assocEqual";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

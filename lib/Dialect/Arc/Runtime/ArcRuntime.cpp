@@ -654,7 +654,19 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_stringGet,
                                              &arcRuntimeIR_stringSubstr,
                                              &arcRuntimeIR_stringChangeCase,
-                                             &arcRuntimeIR_valuePlusArgsString};
+                                             &arcRuntimeIR_valuePlusArgsString,
+                                             &arcRuntimeIR_assocSet,
+                                             &arcRuntimeIR_assocSetInPlace,
+                                             &arcRuntimeIR_assocDelete,
+                                             &arcRuntimeIR_assocOwn,
+                                             &arcRuntimeIR_assocGet,
+                                             &arcRuntimeIR_assocExists,
+                                             &arcRuntimeIR_assocSize,
+                                             &arcRuntimeIR_assocFirst,
+                                             &arcRuntimeIR_assocLast,
+                                             &arcRuntimeIR_assocNext,
+                                             &arcRuntimeIR_assocPrev,
+                                             &arcRuntimeIR_assocEqual};
 
 const APICallbacks &getArcRuntimeAPICallbacks() { return apiCallbacksGlobal; }
 

@@ -529,3 +529,14 @@ func.func @ReadMemoryFile(%arg0: !sim.dstring, %arg1: !arc.arrayref<4xi8>, %arg2
   arc.arrayref.read_memory_file %arg0, %arg1 start = %arg2 {lowAddress = 0 : i64} : <4xi8>
   return
 }
+
+// CHECK-LABEL: func.func @AssocArrays
+func.func @AssocArrays(%arg0: !sim.assoc_array<i8, i32>, %arg1: i32, %arg2: i8) -> i1 {
+  // CHECK: [[A:%.+]] = arc.assoc_array.set_in_place %arg0[%arg1] = %arg2 : <i8, i32>
+  %0 = arc.assoc_array.set_in_place %arg0[%arg1] = %arg2 : <i8, i32>
+  // CHECK: [[B:%.+]] = arc.assoc_array.own [[A]] : <i8, i32>
+  %1 = arc.assoc_array.own %0 : <i8, i32>
+  // CHECK: arc.assoc_array.identical [[A]], [[B]] : <i8, i32>
+  %2 = arc.assoc_array.identical %0, %1 : <i8, i32>
+  return %2 : i1
+}

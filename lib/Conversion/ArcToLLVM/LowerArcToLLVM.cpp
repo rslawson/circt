@@ -1665,6 +1665,356 @@ emitReadMemCall(ConversionPatternRewriter &rewriter, Operation *op,
   return success();
 }
 
+//===----------------------------------------------------------------------===//
+// Associative Array Lowering
+//===----------------------------------------------------------------------===//
+
+// Associative arrays are pointers to runtime-managed handles. Their keys and
+// values are integers passed to the runtime through stack slots of 64-bit
+// words. See `AssocArrays.cpp` in the runtime library.
+
+namespace {
+/// Helpers shared by the associative array lowerings.
+struct AssocArrayLoweringBase {
+  static unsigned getNumBits(Type type) {
+    return cast<IntegerType>(type).getWidth();
+  }
+
+  /// Store an integer into a fresh stack slot of 64-bit words.
+  static Value toSlot(ConversionPatternRewriter &rewriter, Location loc,
+                      Value value) {
+    auto type = cast<IntegerType>(value.getType());
+    auto slot = allocSlot(rewriter, loc, type);
+    if (type.getWidth() == 0) {
+      LLVM::StoreOp::create(
+          rewriter, loc,
+          LLVM::ConstantOp::create(rewriter, loc, rewriter.getI64Type(),
+                                   rewriter.getI64IntegerAttr(0)),
+          slot);
+      return slot;
+    }
+    auto wordsType =
+        rewriter.getIntegerType(llvm::divideCeil(type.getWidth(), 64) * 64);
+    if (wordsType != type)
+      value = LLVM::ZExtOp::create(rewriter, loc, wordsType, value);
+    LLVM::StoreOp::create(rewriter, loc, value, slot);
+    return slot;
+  }
+
+  /// Allocate a stack slot of 64-bit words for an integer of the given type.
+  /// The slot is allocated in the entry block of the function, such that
+  /// operations in loops do not grow the stack.
+  static Value allocSlot(ConversionPatternRewriter &rewriter, Location loc,
+                         Type type) {
+    auto numBits = std::max(getNumBits(type), 1u);
+    auto wordsType =
+        rewriter.getIntegerType(llvm::divideCeil(numBits, 64) * 64);
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    OpBuilder::InsertionGuard guard(rewriter);
+    auto *parentOp = rewriter.getInsertionBlock()->getParentOp();
+    auto funcOp = dyn_cast<FunctionOpInterface>(parentOp);
+    if (!funcOp)
+      funcOp = parentOp->getParentOfType<FunctionOpInterface>();
+    if (funcOp && !funcOp.getFunctionBody().empty())
+      rewriter.setInsertionPointToStart(&funcOp.getFunctionBody().front());
+    auto one = LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
+                                        rewriter.getI32IntegerAttr(1));
+    return LLVM::AllocaOp::create(rewriter, loc, ptrType, wordsType, one);
+  }
+
+  /// Load an integer of the given type from a stack slot of 64-bit words.
+  static Value fromSlot(ConversionPatternRewriter &rewriter, Location loc,
+                        Value slot, Type type) {
+    auto numBits = getNumBits(type);
+    if (numBits == 0)
+      return LLVM::ConstantOp::create(rewriter, loc, type,
+                                      rewriter.getIntegerAttr(type, 0));
+    auto wordsType =
+        rewriter.getIntegerType(llvm::divideCeil(numBits, 64) * 64);
+    Value value = LLVM::LoadOp::create(rewriter, loc, wordsType, slot);
+    if (numBits != wordsType.getWidth())
+      value = LLVM::TruncOp::create(rewriter, loc, type, value);
+    return value;
+  }
+
+  static Value constI32(ConversionPatternRewriter &rewriter, Location loc,
+                        unsigned value) {
+    return LLVM::ConstantOp::create(rewriter, loc, rewriter.getI32Type(),
+                                    rewriter.getI32IntegerAttr(value));
+  }
+
+  static FailureOr<LLVM::LLVMFuncOp>
+  getFunc(ConversionPatternRewriter &rewriter, Operation *op, StringRef name,
+          ArrayRef<Type> argTypes, Type resultType) {
+    return LLVM::lookupOrCreateFn(rewriter, op->getParentOfType<ModuleOp>(),
+                                  name, argTypes, resultType);
+  }
+};
+} // namespace
+
+namespace {
+struct AssocArrayEmptyOpLowering
+    : public OpConversionPattern<sim::AssocArrayEmptyOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::AssocArrayEmptyOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<LLVM::ZeroOp>(
+        op, LLVM::LLVMPointerType::get(rewriter.getContext()));
+    return success();
+  }
+};
+
+struct AssocArrayGetOpLowering
+    : public OpConversionPattern<sim::AssocArrayGetOp>,
+      AssocArrayLoweringBase {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::AssocArrayGetOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameAssocGet,
+                        {ptrType, ptrType, i32Type, ptrType, i32Type},
+                        LLVM::LLVMVoidType::get(rewriter.getContext()));
+    if (failed(func))
+      return failure();
+    auto key = toSlot(rewriter, loc, adaptor.getIndex());
+    auto value = allocSlot(rewriter, loc, op.getType());
+    LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getArray(), key,
+                   constI32(rewriter, loc, getNumBits(op.getIndex().getType())),
+                   value, constI32(rewriter, loc, getNumBits(op.getType()))});
+    rewriter.replaceOp(op, fromSlot(rewriter, loc, value, op.getType()));
+    return success();
+  }
+};
+
+/// Lowers `sim.assoc_array.set` and `sim.assoc_array.set_in_place`.
+template <typename OpTy>
+struct AssocArraySetOpLowering : public OpConversionPattern<OpTy>,
+                                 AssocArrayLoweringBase {
+  using OpConversionPattern<OpTy>::OpConversionPattern;
+  using OpAdaptor = typename OpConversionPattern<OpTy>::OpAdaptor;
+  AssocArraySetOpLowering(const TypeConverter &typeConverter,
+                          MLIRContext *context, StringRef funcName)
+      : OpConversionPattern<OpTy>(typeConverter, context), funcName(funcName) {}
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func = getFunc(rewriter, op, funcName,
+                        {ptrType, ptrType, i32Type, ptrType, i32Type}, ptrType);
+    if (failed(func))
+      return failure();
+    auto key = toSlot(rewriter, loc, adaptor.getIndex());
+    auto value = toSlot(rewriter, loc, adaptor.getValue());
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{
+            adaptor.getArray(), key,
+            constI32(rewriter, loc, getNumBits(op.getIndex().getType())), value,
+            constI32(rewriter, loc, getNumBits(op.getValue().getType()))});
+    rewriter.replaceOp(op, call.getResults());
+    return success();
+  }
+  StringRef funcName;
+};
+
+struct AssocArrayDeleteOpLowering
+    : public OpConversionPattern<sim::AssocArrayDeleteOp>,
+      AssocArrayLoweringBase {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::AssocArrayDeleteOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameAssocDelete,
+                        {ptrType, ptrType, rewriter.getI32Type()}, ptrType);
+    if (failed(func))
+      return failure();
+    auto key = toSlot(rewriter, loc, adaptor.getIndex());
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{
+            adaptor.getArray(), key,
+            constI32(rewriter, loc, getNumBits(op.getIndex().getType()))});
+    rewriter.replaceOp(op, call.getResults());
+    return success();
+  }
+};
+
+struct AssocArrayExistsOpLowering
+    : public OpConversionPattern<sim::AssocArrayExistsOp>,
+      AssocArrayLoweringBase {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::AssocArrayExistsOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameAssocExists,
+                        {ptrType, ptrType, i32Type}, i32Type);
+    if (failed(func))
+      return failure();
+    auto key = toSlot(rewriter, loc, adaptor.getIndex());
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{
+            adaptor.getArray(), key,
+            constI32(rewriter, loc, getNumBits(op.getIndex().getType()))});
+    rewriter.replaceOp(op, call.getResults());
+    return success();
+  }
+};
+
+struct AssocArraySizeOpLowering
+    : public OpConversionPattern<sim::AssocArraySizeOp>,
+      AssocArrayLoweringBase {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::AssocArraySizeOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameAssocSize,
+                        {ptrType}, rewriter.getI32Type());
+    if (failed(func))
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, *func,
+                                              ValueRange{adaptor.getArray()});
+    return success();
+  }
+};
+
+/// Lowers `sim.assoc_array.first` and `sim.assoc_array.last`.
+template <typename OpTy>
+struct AssocArrayEndpointOpLowering : public OpConversionPattern<OpTy>,
+                                      AssocArrayLoweringBase {
+  using OpAdaptor = typename OpConversionPattern<OpTy>::OpAdaptor;
+  AssocArrayEndpointOpLowering(const TypeConverter &typeConverter,
+                               MLIRContext *context, StringRef funcName)
+      : OpConversionPattern<OpTy>(typeConverter, context), funcName(funcName) {}
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func =
+        getFunc(rewriter, op, funcName, {ptrType, ptrType, i32Type}, i32Type);
+    if (failed(func))
+      return failure();
+    auto keyType = op.getIndex().getType();
+    auto key = allocSlot(rewriter, loc, keyType);
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getArray(), key,
+                   constI32(rewriter, loc, getNumBits(keyType))});
+    rewriter.replaceOp(
+        op, {call.getResult(), fromSlot(rewriter, loc, key, keyType)});
+    return success();
+  }
+  StringRef funcName;
+};
+
+/// Lowers `sim.assoc_array.next` and `sim.assoc_array.prev`. The key slot
+/// keeps the input key if there is no next or previous key.
+template <typename OpTy>
+struct AssocArrayStepOpLowering : public OpConversionPattern<OpTy>,
+                                  AssocArrayLoweringBase {
+  using OpAdaptor = typename OpConversionPattern<OpTy>::OpAdaptor;
+  AssocArrayStepOpLowering(const TypeConverter &typeConverter,
+                           MLIRContext *context, StringRef funcName)
+      : OpConversionPattern<OpTy>(typeConverter, context), funcName(funcName) {}
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func = getFunc(rewriter, op, funcName,
+                        {ptrType, ptrType, ptrType, i32Type}, i32Type);
+    if (failed(func))
+      return failure();
+    auto keyType = op.getIndex().getType();
+    auto key = toSlot(rewriter, loc, adaptor.getIndex());
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getArray(), key, key,
+                   constI32(rewriter, loc, getNumBits(keyType))});
+    rewriter.replaceOp(
+        op, {call.getResult(), fromSlot(rewriter, loc, key, keyType)});
+    return success();
+  }
+  StringRef funcName;
+};
+
+struct AssocArrayCmpOpLowering
+    : public OpConversionPattern<sim::AssocArrayCmpOp>,
+      AssocArrayLoweringBase {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::AssocArrayCmpOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i8Type = rewriter.getI8Type();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameAssocEqual,
+                        {ptrType, ptrType}, i8Type);
+    if (failed(func))
+      return failure();
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func, ValueRange{adaptor.getLhs(), adaptor.getRhs()});
+    auto zero = LLVM::ConstantOp::create(rewriter, loc, i8Type,
+                                         rewriter.getI8IntegerAttr(0));
+    auto predicate = op.getPredicate() == sim::UArrayCmpPredicate::eq
+                         ? LLVM::ICmpPredicate::ne
+                         : LLVM::ICmpPredicate::eq;
+    rewriter.replaceOpWithNewOp<LLVM::ICmpOp>(op, predicate, call.getResult(),
+                                              zero);
+    return success();
+  }
+};
+
+struct AssocArrayOwnOpLowering
+    : public OpConversionPattern<arc::AssocArrayOwnOp>,
+      AssocArrayLoweringBase {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(arc::AssocArrayOwnOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameAssocOwn,
+                        {ptrType}, ptrType);
+    if (failed(func))
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, *func,
+                                              ValueRange{adaptor.getArray()});
+    return success();
+  }
+};
+} // namespace
+
+namespace {
+struct AssocArrayIdenticalOpLowering
+    : public OpConversionPattern<arc::AssocArrayIdenticalOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(arc::AssocArrayIdenticalOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<LLVM::ICmpOp>(
+        op, LLVM::ICmpPredicate::eq, adaptor.getLhs(), adaptor.getRhs());
+    return success();
+  }
+};
+} // namespace
+
 namespace {
 // Lowers `sim.sv.readmem` to a call of the runtime library, which updates a
 // copy of the memory on the stack.
@@ -2583,6 +2933,11 @@ void LowerArcToLLVMPass::runOnOperation() {
   converter.addConversion([&](sim::DynamicStringType type) {
     return LLVM::LLVMPointerType::get(type.getContext());
   });
+  // Associative arrays are represented as a pointer to a handle managed by the
+  // runtime library. A null pointer represents the empty array.
+  converter.addConversion([&](sim::AssocArrayType type) {
+    return LLVM::LLVMPointerType::get(type.getContext());
+  });
   converter.addConversion([&](ContextType type) {
     return LLVM::LLVMPointerType::get(type.getContext());
   });
@@ -2702,6 +3057,23 @@ void LowerArcToLLVMPass::runOnOperation() {
                SimPrintFormattedProcOpLowering, StringConstantOpLowering,
                FormatToStringOpLowering, StringConcatOpLowering>(
       converter, &getContext(), stringCache);
+  patterns.add<AssocArrayEmptyOpLowering, AssocArrayGetOpLowering,
+               AssocArrayDeleteOpLowering, AssocArrayExistsOpLowering,
+               AssocArraySizeOpLowering, AssocArrayCmpOpLowering,
+               AssocArrayOwnOpLowering, AssocArrayIdenticalOpLowering>(
+      converter, &getContext());
+  patterns.add<AssocArraySetOpLowering<sim::AssocArraySetOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameAssocSet);
+  patterns.add<AssocArraySetOpLowering<arc::AssocArraySetInPlaceOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameAssocSetInPlace);
+  patterns.add<AssocArrayEndpointOpLowering<sim::AssocArrayFirstOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameAssocFirst);
+  patterns.add<AssocArrayEndpointOpLowering<sim::AssocArrayLastOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameAssocLast);
+  patterns.add<AssocArrayStepOpLowering<sim::AssocArrayNextOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameAssocNext);
+  patterns.add<AssocArrayStepOpLowering<sim::AssocArrayPrevOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameAssocPrev);
   patterns.add<DPICallOpLowering, StringCmpOpLowering, IntToStringOpLowering,
                StringToIntOpLowering, StringSubstrOpLowering,
                StringChangeCaseOpLowering<sim::StringToUpperOp, true>,

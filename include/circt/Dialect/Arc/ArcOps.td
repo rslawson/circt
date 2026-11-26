@@ -611,6 +611,67 @@ def StateWriteElementOp : ArcOp<"state_write_element", [
   let hasVerifier = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// Associative Arrays
+//===----------------------------------------------------------------------===//
+
+def AssocArraySetInPlaceOp : ArcOp<"assoc_array.set_in_place", [
+  MemoryEffects<[MemRead, MemWrite]>,
+  TypesMatchWith<"array and index types must match",
+    "array", "index", "cast<sim::AssocArrayType>($_self).getIndexType()">,
+  TypesMatchWith<"array and value types must match",
+    "array", "value", "cast<sim::AssocArrayType>($_self).getElementType()">,
+  AllTypesMatch<["array", "result"]>
+]> {
+  let summary = "Store an element into an associative array in place";
+  let description = [{
+    Like `sim.assoc_array.set`, returns an associative array with `value`
+    stored at `index`. Unlike `sim.assoc_array.set`, the operation may update
+    the storage of `array` in place rather than copying it. This makes the
+    update visible through any other use of `array`, which must therefore not
+    be used anymore. The result is a new handle to the array, which compares
+    unequal to `array` with `arc.assoc_array.identical` if the array changed.
+  }];
+  let arguments = (ins AssocArrayType:$array, AnyType:$index, AnyType:$value);
+  let results = (outs AssocArrayType:$result);
+  let assemblyFormat = [{
+    $array `[` $index `]` `=` $value attr-dict `:` type($array)
+  }];
+}
+
+def AssocArrayOwnOp : ArcOp<"assoc_array.own", [
+  MemoryEffects<[MemRead, MemWrite]>,
+  AllTypesMatch<["array", "result"]>
+]> {
+  let summary = "Take ownership of an associative array";
+  let description = [{
+    Returns an associative array with the same contents as `array`, which can
+    be updated in place with `arc.assoc_array.set_in_place` without affecting
+    any other array. If `array` has not been owned before, it is returned
+    unchanged. Otherwise its storage is copied. Storing an array into the state
+    of a signal takes ownership of it, such that only the state can update the
+    array in place.
+  }];
+  let arguments = (ins AssocArrayType:$array);
+  let results = (outs AssocArrayType:$result);
+  let assemblyFormat = "$array attr-dict `:` type($array)";
+}
+
+def AssocArrayIdenticalOp : ArcOp<"assoc_array.identical", [
+  Pure, SameTypeOperands
+]> {
+  let summary = "Check whether two associative array handles are identical";
+  let description = [{
+    Returns true if `lhs` and `rhs` are the same handle to an associative
+    array. Unlike `sim.assoc_array.cmp`, this does not compare the contents of
+    the arrays, but is a cheap way of detecting whether an array held in a state
+    changed: every update of an array produces a new handle.
+  }];
+  let arguments = (ins AssocArrayType:$lhs, AssocArrayType:$rhs);
+  let results = (outs I1:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs)";
+}
+
 def CurrentTimeOp : ArcOp<"current_time", [
   MemoryEffects<[MemRead]>
 ]> {
