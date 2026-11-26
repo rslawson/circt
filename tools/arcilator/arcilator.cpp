@@ -158,6 +158,12 @@ static llvm::cl::opt<bool> shouldDedup("dedup",
                                        llvm::cl::init(true),
                                        llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> flattenModulesFirst(
+    "flatten-modules-first",
+    llvm::cl::desc("Inline all module instances before converting the modules "
+                   "to arcs"),
+    llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldDetectEnables(
     "detect-enables",
     llvm::cl::desc("Infer enable conditions for states to avoid computation"),
@@ -515,6 +521,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm, bool hasDumpVars) {
   ArcConversionOptions conversionOpt;
   conversionOpt.observeRegisters = observeRegisters || hasTrace;
   conversionOpt.shouldDedup = shouldDedup;
+  conversionOpt.flattenModulesFirst = flattenModulesFirst;
   populateArcConversionPipeline(pm, conversionOpt);
 
   // Perform arc-level optimizations that are not specific to software
