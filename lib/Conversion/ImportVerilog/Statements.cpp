@@ -1037,6 +1037,12 @@ struct StmtVisitor {
   LogicalResult visit(const slang::ast::ConcurrentAssertionStatement &stmt) {
     auto loc = context.convertLocation(stmt.sourceRange);
 
+    // Assertions with action blocks execute them in a procedure.
+    bool hasPassAction =
+        stmt.ifTrue && !stmt.ifTrue->as_if<slang::ast::EmptyStatement>();
+    if (hasPassAction || stmt.ifFalse)
+      return convertConcurrentAssertionWithActions(stmt, loc);
+
     // Check for a `disable iff` expression:
     // `disable iff` can only appear at the outermost property that is asserted,
     // and can never be nested.
@@ -1119,10 +1125,164 @@ struct StmtVisitor {
       return failure();
     }
 
-    mlir::emitError(loc)
-        << "concurrent assertion statements with action blocks "
-           "are not supported yet";
-    return failure();
+    llvm_unreachable("assertions with action blocks handled above");
+  }
+
+  /// Convert a concurrent assertion or assumption with action blocks into a
+  /// procedure that evaluates the property on every edge of its clock and
+  /// executes the pass or fail action. This supports properties that only
+  /// depend on the values at the clock edge: boolean expressions and
+  /// overlapping implications between them, optionally with `disable iff`.
+  /// Without a fail action, a failure is reported like a failing immediate
+  /// assertion. See IEEE 1800-2017 § 16.14.1 "Assert statement".
+  ///
+  /// The procedure reads the values after the clock edge, rather than sampling
+  /// them before it. Registers updated by the same edge only change after the
+  /// procedure ran, so they still have their sampled values.
+  LogicalResult convertConcurrentAssertionWithActions(
+      const slang::ast::ConcurrentAssertionStatement &stmt, Location loc) {
+    auto unsupported = [&](const Twine &reason) {
+      return mlir::emitError(loc)
+             << "unsupported: concurrent assertion with action blocks "
+             << reason;
+    };
+    if (stmt.assertionKind != slang::ast::AssertionKind::Assert &&
+        stmt.assertionKind != slang::ast::AssertionKind::Assume)
+      return unsupported("of kind " +
+                         Twine(slang::ast::toString(stmt.assertionKind)));
+    if (!isa<moore::SVModuleOp>(builder.getBlock()->getParentOp()))
+      return unsupported("in a procedure");
+
+    // Look through property instances and find the clock, the `disable iff`
+    // condition, and the property.
+    const auto *expr = &stmt.propertySpec;
+    auto skipInstances = [&] {
+      while (auto *simple = expr->as_if<slang::ast::SimpleAssertionExpr>()) {
+        auto *inst =
+            simple->expr.as_if<slang::ast::AssertionInstanceExpression>();
+        if (!inst || simple->repetition)
+          break;
+        expr = &inst->body;
+      }
+    };
+    skipInstances();
+    const auto *clocking = expr->as_if<slang::ast::ClockingAssertionExpr>();
+    if (!clocking)
+      return unsupported("without an explicit clock");
+    expr = &clocking->expr;
+    skipInstances();
+    const slang::ast::Expression *disableCond = nullptr;
+    if (auto *disableIff = expr->as_if<slang::ast::DisableIffAssertionExpr>()) {
+      disableCond = &disableIff->condition;
+      expr = &disableIff->expr;
+      skipInstances();
+    }
+    auto getBoolean = [](const slang::ast::AssertionExpr &expr)
+        -> const slang::ast::Expression * {
+      auto *simple = expr.as_if<slang::ast::SimpleAssertionExpr>();
+      if (!simple || simple->repetition)
+        return nullptr;
+      return &simple->expr;
+    };
+    const slang::ast::Expression *antecedent = nullptr;
+    const slang::ast::Expression *consequent = nullptr;
+    if (auto *binary = expr->as_if<slang::ast::BinaryAssertionExpr>()) {
+      if (binary->op ==
+          slang::ast::BinaryAssertionOperator::OverlappedImplication) {
+        antecedent = getBoolean(binary->left);
+        consequent = antecedent ? getBoolean(binary->right) : nullptr;
+      }
+    } else {
+      consequent = getBoolean(*expr);
+    }
+    if (!consequent)
+      return unsupported("and a temporal property");
+
+    // Create a procedure that waits for the clock edge.
+    auto procOp =
+        moore::ProcedureOp::create(builder, loc, moore::ProcedureKind::Always);
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToEnd(&procOp.getBody().emplaceBlock());
+    if (failed(context.convertTimingControl(clocking->clocking)))
+      return failure();
+    auto toInt = [&](Value value) -> Value {
+      value = context.convertToBool(value);
+      if (!value)
+        return {};
+      if (auto type = dyn_cast<moore::IntType>(value.getType());
+          type && type.getDomain() == Domain::FourValued)
+        value = moore::LogicToIntOp::create(builder, loc, value);
+      return value;
+    };
+
+    // Only check the property if the assertion is enabled and not disabled.
+    Block &exitBlock = createBlock();
+    Value enabled;
+    if (auto enableGlobal = context.getAssertionEnable(stmt)) {
+      auto enabledRef =
+          moore::GetGlobalVariableOp::create(builder, loc, enableGlobal);
+      enabled = moore::ReadOp::create(builder, loc, enabledRef);
+    }
+    if (disableCond) {
+      auto disabled = toInt(context.convertRvalueExpression(*disableCond));
+      if (!disabled)
+        return failure();
+      Value notDisabled = moore::NotOp::create(builder, loc, disabled);
+      enabled = enabled
+                    ? moore::AndOp::create(builder, loc, enabled, notDisabled)
+                    : notDisabled;
+    }
+    if (enabled) {
+      Block &checkBlock = createBlock();
+      cf::CondBranchOp::create(
+          builder, loc, moore::ToBuiltinIntOp::create(builder, loc, enabled),
+          &checkBlock, &exitBlock);
+      builder.setInsertionPointToEnd(&checkBlock);
+    }
+
+    // Evaluate the property. An implication whose antecedent does not hold
+    // succeeds vacuously.
+    Value holds = toInt(context.convertRvalueExpression(*consequent));
+    if (!holds)
+      return failure();
+    if (antecedent) {
+      auto antecedentHolds =
+          toInt(context.convertRvalueExpression(*antecedent));
+      if (!antecedentHolds)
+        return failure();
+      holds = moore::OrOp::create(
+          builder, loc, moore::NotOp::create(builder, loc, antecedentHolds),
+          holds);
+    }
+
+    // Execute the pass or fail action.
+    Block &failBlock = createBlock();
+    Block &passBlock = createBlock();
+    cf::CondBranchOp::create(builder, loc,
+                             moore::ToBuiltinIntOp::create(builder, loc, holds),
+                             &passBlock, &failBlock);
+    builder.setInsertionPointToEnd(&passBlock);
+    if (stmt.ifTrue && failed(context.convertStatement(*stmt.ifTrue)))
+      return failure();
+    if (!isTerminated())
+      cf::BranchOp::create(builder, loc, &exitBlock);
+    builder.setInsertionPointToEnd(&failBlock);
+    if (stmt.ifFalse) {
+      if (failed(context.convertStatement(*stmt.ifFalse)))
+        return failure();
+    } else if (stmt.assertionKind == slang::ast::AssertionKind::Assert) {
+      moore::AssertOp::create(builder, loc, moore::DeferAssert::Immediate,
+                              holds, StringAttr{});
+    } else {
+      moore::AssumeOp::create(builder, loc, moore::DeferAssert::Immediate,
+                              holds, StringAttr{});
+    }
+    if (!isTerminated())
+      cf::BranchOp::create(builder, loc, &exitBlock);
+
+    builder.setInsertionPointToEnd(&exitBlock);
+    moore::ReturnOp::create(builder, loc);
+    return success();
   }
 
   // According to 1800-2023 Section 21.2.1 "The display and write tasks":
@@ -2099,20 +2259,28 @@ Context::getAssertionEnable(const slang::ast::Statement &stmt) {
 /// `levels` levels of instances below it if `levels` is non-zero. See IEEE
 /// 1800-2017 § 20.12 "Assertion control system tasks".
 static void collectAssertions(
-    const slang::ast::Symbol &symbol, unsigned levels, unsigned depth,
+    const slang::ast::Symbol &symbol, unsigned levels,
     llvm::MapVector<const void *, const slang::ast::Statement *> &assertions) {
   auto addAssertion = [&](const slang::ast::Statement &stmt) {
     if (stmt.syntax)
       assertions.insert({stmt.syntax, &stmt});
   };
+  // The number of levels of instances below `symbol` being visited.
+  unsigned depth = 0;
+  // The visitor recurses into nested symbols and statements through slang's
+  // AST traversal.
+  // NOLINTBEGIN(misc-no-recursion)
   auto visitor = slang::ast::makeVisitor(
       [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
         if (&instance == &symbol) {
           visitor.visitDefault(instance);
           return;
         }
-        if (levels == 0 || depth + 1 < levels)
-          collectAssertions(instance, levels, depth + 1, assertions);
+        if (levels != 0 && depth + 1 >= levels)
+          return;
+        ++depth;
+        visitor.visitDefault(instance);
+        --depth;
       },
       [&](auto &visitor, const slang::ast::ImmediateAssertionStatement &stmt) {
         addAssertion(stmt);
@@ -2122,6 +2290,7 @@ static void collectAssertions(
         addAssertion(stmt);
         visitor.visitDefault(stmt);
       });
+  // NOLINTEND(misc-no-recursion)
   symbol.visit(visitor);
 }
 
@@ -2132,7 +2301,7 @@ LogicalResult Context::convertAssertionControl(
 
   // Without scope arguments, the task controls all assertions in the design.
   if (args.size() <= 1) {
-    collectAssertions(compilation.getRoot(), 0, 0, assertions);
+    collectAssertions(compilation.getRoot(), 0, assertions);
   } else {
     auto levelsValue = evaluateConstant(*args[0]);
     std::optional<uint32_t> levels;
@@ -2148,7 +2317,18 @@ LogicalResult Context::convertAssertionControl(
       if (!symbol)
         return mlir::emitError(convertLocation(arg->sourceRange))
                << "unsupported: assertion control scope argument";
-      collectAssertions(*symbol, *levels, 0, assertions);
+      // A labeled assertion is referred to through the statement block its
+      // label creates. Select the assertions of the enclosing scope whose
+      // statement contains the label.
+      if (symbol->kind == slang::ast::SymbolKind::StatementBlock) {
+        llvm::MapVector<const void *, const slang::ast::Statement *> inScope;
+        collectAssertions(symbol->getParentScope()->asSymbol(), 1, inScope);
+        for (auto [syntax, stmt] : inScope)
+          if (stmt->sourceRange.contains(symbol->location))
+            assertions.insert({syntax, stmt});
+        continue;
+      }
+      collectAssertions(*symbol, *levels, assertions);
     }
   }
 
