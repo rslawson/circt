@@ -135,3 +135,28 @@ func.func private @recSelf() {
   call @recSelf() : () -> ()
   return
 }
+
+// Calls in coroutines are inlined as well.
+// CHECK-LABEL: llhd.coroutine @Coroutine
+llhd.coroutine @Coroutine(%arg0: !llhd.ref<i42>) {
+  // CHECK-NOT: call @setRef
+  // CHECK: llhd.sig
+  // CHECK: llhd.drv
+  // CHECK: llhd.prb
+  // CHECK: llhd.return
+  %c0_i42 = hw.constant 0 : i42
+  %local = llhd.sig %c0_i42 : <i42>
+  func.call @setRef(%local) : (!llhd.ref<i42>) -> ()
+  %0 = llhd.prb %local : i42
+  %t = llhd.constant_time <0ns, 1d>
+  llhd.drv %arg0, %0 after %t : i42
+  llhd.return
+}
+
+// CHECK-DCE-NOT: @setRef
+func.func private @setRef(%arg0: !llhd.ref<i42>) {
+  %c42_i42 = hw.constant 42 : i42
+  %t = llhd.constant_time <0ns, 1d>
+  llhd.drv %arg0, %c42_i42 after %t : i42
+  return
+}
