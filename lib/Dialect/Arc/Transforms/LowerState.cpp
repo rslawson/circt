@@ -1308,8 +1308,7 @@ LogicalResult ModuleLowering::lowerCoroutineSignalArgs(
         return callOp.emitOpError()
                << "passes unsupported signal reference to coroutine; only "
                   "entire signals are supported";
-      newArgs.append({it->second.value, it->second.next, it->second.mask,
-                      it->second.time});
+      llvm::append_range(newArgs, it->second.getStates());
     }
     callOp.getArgsMutable().assign(newArgs);
   }
