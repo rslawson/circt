@@ -1,0 +1,121 @@
+-- The CXX compiler identification is GNU 16.2.1
+-- The C compiler identification is GNU 16.2.1
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Looking for histedit.h
+-- Looking for histedit.h - found
+-- Found LibEdit: /usr/include (found version "2.11")
+-- Found ZLIB: /usr/lib64/libz.so (found version "1.3.2")
+-- Found zstd: /usr/lib64/libzstd.so
+-- Looking for lzma_auto_decoder in /usr/lib64/liblzma.so
+-- Looking for lzma_auto_decoder in /usr/lib64/liblzma.so - found
+-- Looking for lzma_easy_encoder in /usr/lib64/liblzma.so
+-- Looking for lzma_easy_encoder in /usr/lib64/liblzma.so - found
+-- Looking for lzma_lzma_preset in /usr/lib64/liblzma.so
+-- Looking for lzma_lzma_preset in /usr/lib64/liblzma.so - found
+-- Found LibLZMA: /usr/lib64/liblzma.so (found version "5.8.3")
+-- Found LibXml2: /usr/lib64/libxml2.so (found version "2.15.4")
+-- Using MLIRConfig.cmake in: /home/claude/manually-compiled/circt/build/lib/cmake/mlir
+-- Using LLVMConfig.cmake in: /home/claude/manually-compiled/circt/build/lib/cmake/llvm
+-- Linker detection: GNU ld
+-- Performing Test SUPPORTS_LIBCXX_HARDENING_MODE
+-- Performing Test SUPPORTS_LIBCXX_HARDENING_MODE - Success
+-- Performing Test LLVM_USES_LIBSTDCXX
+-- Performing Test LLVM_USES_LIBSTDCXX - Success
+-- Performing Test LLVM_DEFAULT_TO_GLIBCXX_USE_CXX11_ABI
+-- Performing Test LLVM_DEFAULT_TO_GLIBCXX_USE_CXX11_ABI - Success
+-- Performing Test _CAN_LINK_EXECUTABLE
+-- Performing Test _CAN_LINK_EXECUTABLE - Success
+-- Performing Test CXX_SUPPORTS_CUSTOM_LINKER
+-- Performing Test CXX_SUPPORTS_CUSTOM_LINKER - Success
+-- Performing Test C_SUPPORTS_FPIC
+-- Performing Test C_SUPPORTS_FPIC - Success
+-- Performing Test CXX_SUPPORTS_FPIC
+-- Performing Test CXX_SUPPORTS_FPIC - Success
+-- Building with -fPIC
+-- Performing Test C_SUPPORTS_FNO_SEMANTIC_INTERPOSITION
+-- Performing Test C_SUPPORTS_FNO_SEMANTIC_INTERPOSITION - Success
+-- Performing Test CXX_SUPPORTS_FNO_SEMANTIC_INTERPOSITION
+-- Performing Test CXX_SUPPORTS_FNO_SEMANTIC_INTERPOSITION - Success
+-- Performing Test SUPPORTS_FVISIBILITY_INLINES_HIDDEN_FLAG
+-- Performing Test SUPPORTS_FVISIBILITY_INLINES_HIDDEN_FLAG - Success
+-- Performing Test CXX_SUPPORTS_SUGGEST_OVERRIDE_FLAG
+-- Performing Test CXX_SUPPORTS_SUGGEST_OVERRIDE_FLAG - Success
+-- Performing Test CXX_WSUGGEST_OVERRIDE_ALLOWS_ONLY_FINAL
+-- Performing Test CXX_WSUGGEST_OVERRIDE_ALLOWS_ONLY_FINAL - Success
+-- Performing Test C_WCOMMENT_ALLOWS_LINE_WRAP
+-- Performing Test C_WCOMMENT_ALLOWS_LINE_WRAP - Failed
+-- Performing Test C_SUPPORTS_CTAD_MAYBE_UNSUPPORTED_FLAG
+-- Performing Test C_SUPPORTS_CTAD_MAYBE_UNSUPPORTED_FLAG - Failed
+-- Performing Test CXX_SUPPORTS_CTAD_MAYBE_UNSUPPORTED_FLAG
+-- Performing Test CXX_SUPPORTS_CTAD_MAYBE_UNSUPPORTED_FLAG - Success
+-- Performing Test LINKER_SUPPORTS_COLOR_DIAGNOSTICS
+-- Performing Test LINKER_SUPPORTS_COLOR_DIAGNOSTICS - Success
+Precompiled headers are disabled by default with GCC. Pass -DCMAKE_DISABLE_PRECOMPILE_HEADERS=OFF to override.
+-- Precompiled headers disabled.
+-- Looking for os_signpost_interval_begin
+-- Looking for os_signpost_interval_begin - not found
+-- Looking for flock
+-- Looking for flock - found
+-- LLVM GTest found, enabling unittests
+-- Version generation is disabled. To enable the version generation, please set CIRCT_RELEASE_TAG_ENABLED CMake variable
+-- Found Verilator at /usr/bin/verilator.
+-- Did not find vivado.
+-- Found clang-tidy at /usr/lib/llvm/23/bin.
+-- Did NOT find systemc headers.
+-- Did not find Quartus.
+-- Did not find Questa.
+-- Did not find yosys.
+-- Found iverilog at /usr/bin/iverilog.
+-- Could NOT find ortools (missing: ortools_DIR)
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Found Z3: /usr/lib64/libz3.so (found version "5.3.3")
+-- Z3 identified as a logical backend.
+-- Found z3 at /usr/bin.
+-- CIRCT Python bindings are disabled.
+-- Found Python3: /usr/bin/python3.14 (found version "3.14.10") found components: Interpreter
+-- Found python at /usr/bin/python3.14
+-- Did not find SymbiYosys.
+-- slang Verilog frontend is enabled
+-- Building slang from source
+-- slang version: 11.0.0+0
+-- Found Python: /usr/bin/python3.14 (found version "3.14.10") found components: Interpreter
+-- Build STATIC library as: svlang
+Cloning into 'fmt-src'...
+HEAD is now at 407c905 Update version
+-- {fmt} version: 12.1.0
+-- Build type: RelWithDebInfo
+-- Using remote fmt library
+-- Using vendored boost_unordered header
+-- Using FetchContent for boost::regex (header-only)
+Cloning into 'boost_regex-src'...
+HEAD is now at 2b3ac08 More no_except fixes
+Cloning into 'tomlplusplus-src'...
+HEAD is now at 3017243 v3.4.0
+-- Using remote tomlplusplus library
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY
+-- Performing Test COMPILER_HAS_HIDDEN_INLINE_VISIBILITY - Success
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR
+-- Performing Test COMPILER_HAS_DEPRECATED_ATTR - Success
+-- Installing slang dependency fmt
+-- Installing slang dependency boost_unordered
+-- Performing Test LLVM_LINKER_SUPPORTS_B_SYMBOLIC_FUNCTIONS
+-- Performing Test LLVM_LINKER_SUPPORTS_B_SYMBOLIC_FUNCTIONS - Success
+-- Found Git: /usr/bin/git (found version "2.56.0")
+-- PyCDE project is disabled
+-- PyRTG project is disabled
+-- Configuring done (5.8s)
+-- Generating done (0.6s)
+-- Build files have been written to: /home/claude/manually-compiled/circt-stack/build

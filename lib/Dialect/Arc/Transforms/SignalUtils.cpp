@@ -224,7 +224,8 @@ bool signals::isSupportedType(Type type) {
   worklist.push_back(type);
   while (!worklist.empty()) {
     auto current = worklist.pop_back_val();
-    if (hasBitRepresentation(current) || isa<sim::DynamicStringType>(current))
+    if (hasBitRepresentation(current) ||
+        isa<sim::DynamicStringType, sim::AssocArrayType>(current))
       continue;
     // Structs containing values without a bit representation, such as
     // strings, are compared field by field.
@@ -238,7 +239,7 @@ bool signals::isSupportedType(Type type) {
 }
 
 bool signals::isOpaque(Type type) {
-  return isa<FloatType, sim::DynamicStringType>(type) ||
+  return isa<FloatType, sim::DynamicStringType, sim::AssocArrayType>(type) ||
          !hasBitRepresentation(type);
 }
 
@@ -379,6 +380,13 @@ Value signals::emitChanged(OpBuilder &builder, Location loc, Value lhs,
     if (isa<sim::DynamicStringType>(lhs.getType()))
       return sim::StringCmpOp::create(builder, loc, sim::StringCmpPredicate::ne,
                                       lhs, rhs);
+    // Every update of an associative array produces a new handle, so comparing
+    // the handles detects changes without comparing the contents.
+    if (isa<sim::AssocArrayType>(lhs.getType()))
+      return comb::XorOp::create(
+          builder, loc,
+          AssocArrayIdenticalOp::create(builder, loc, lhs, rhs).getResult(),
+          hw::ConstantOp::create(builder, loc, builder.getI1Type(), 1));
     if (auto structType = dyn_cast<hw::StructType>(lhs.getType());
         structType && !hasBitRepresentation(structType)) {
       stack.push_back({lhs, rhs});
@@ -611,6 +619,73 @@ static void emitElementDrive(OpBuilder &builder, Location loc, Value arcContext,
   StateWriteOp::create(builder, loc, storage.time, time);
 }
 
+/// Check whether the associative array written by `setOp` into the signal can
+/// be updated in place by a drive at the builder's insertion point, instead of
+/// copying it. This is the case if the array being updated is the signal's
+/// current value, which is not used after the drive, and the result of the
+/// update is not used other than by the drive.
+static bool canUpdateInPlace(OpBuilder &builder, const SignalStorage &storage,
+                             sim::AssocArraySetOp setOp) {
+  if (!setOp->hasOneUse())
+    return false;
+  auto readOp = setOp.getArray().getDefiningOp<StateReadOp>();
+  if (!readOp || readOp.getState() != storage.value)
+    return false;
+
+  // Find the operation in the read's block that contains the drive.
+  auto *block = readOp->getBlock();
+  Operation *anchor = nullptr;
+  if (builder.getInsertionBlock() == block) {
+    if (builder.getInsertionPoint() == block->end())
+      return false;
+    anchor = &*builder.getInsertionPoint();
+  } else {
+    anchor = block->findAncestorOpInBlock(
+        *builder.getInsertionBlock()->getParentOp());
+  }
+  if (!anchor || !readOp->isBeforeInBlock(anchor))
+    return false;
+
+  // The array must not be used after the drive.
+  for (auto *user : readOp->getUsers()) {
+    auto *ancestor = block->findAncestorOpInBlock(*user);
+    if (!ancestor || ancestor == anchor || !ancestor->isBeforeInBlock(anchor))
+      return false;
+  }
+
+  // The signal must still hold the array, such that no other version of it
+  // shares the storage updated in place.
+  for (auto it = std::next(readOp->getIterator()); &*it != anchor; ++it) {
+    auto result = it->walk([&](Operation *op) {
+      if (auto writeOp = dyn_cast<StateWriteOp>(op);
+          writeOp && writeOp.getState() == storage.value)
+        return WalkResult::interrupt();
+      if (isa<CallOpInterface>(op))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
+    });
+    if (result.wasInterrupted())
+      return false;
+  }
+  return true;
+}
+
+/// Prepare an associative array to be stored in the signal. Arrays held by
+/// signals own their storage, which allows them to be updated in place.
+static Value emitOwnedAssocArray(OpBuilder &builder, Location loc,
+                                 const SignalStorage &storage, Value value,
+                                 bool allowInPlace) {
+  // Writing back the signal's own value requires no copy.
+  if (auto readOp = value.getDefiningOp<StateReadOp>();
+      readOp && readOp.getState() == storage.value)
+    return value;
+  auto setOp = value.getDefiningOp<sim::AssocArraySetOp>();
+  if (allowInPlace && setOp && canUpdateInPlace(builder, storage, setOp))
+    return AssocArraySetInPlaceOp::create(builder, loc, setOp.getArray(),
+                                          setOp.getIndex(), setOp.getValue());
+  return AssocArrayOwnOp::create(builder, loc, value);
+}
+
 void signals::emitDrive(OpBuilder &builder, Location loc, Value arcContext,
                         const SignalStorage &storage,
                         ArrayRef<Projection> projections, Value value,
@@ -622,6 +697,9 @@ void signals::emitDrive(OpBuilder &builder, Location loc, Value arcContext,
 
   // Immediately update the signal value if the drive has no delay, and request
   // a re-evaluation of the model if the value changed.
+  if (isa<sim::AssocArrayType>(type))
+    value = emitOwnedAssocArray(builder, loc, storage, value, !delay);
+
   if (!delay) {
     auto oldValue = StateReadOp::create(builder, loc, storage.value);
     auto oldPart = project(builder, loc, oldValue, projections);

@@ -1,0 +1,3 @@
+rs/large-memory-performance: exit 0  Passed : 1687 (99.29%)  
+rs/arcilator-register-taps: exit 0  Passed : 1687 (99.29%)  
+rs/hw-imdce-fixes: exit 0  Passed : 1682 (99.29%)  
