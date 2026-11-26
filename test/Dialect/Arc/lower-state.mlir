@@ -1313,3 +1313,41 @@ hw.module @AssocArrayCoroutineInstance(in %k: i32, in %d: i8, out r: i8) {
   %r = arc.coroutine.instance @AssocArrayCoroutine(%s, %k, %d) sensitive [false, true, true] : (!llhd.ref<!sim.assoc_array<i8, i32>>, i32, i8) -> i8
   hw.output %r : i8
 }
+
+// Projections of signal arguments carried across suspension points through
+// block arguments are moved into the entry block and accessed directly.
+// CHECK-LABEL: arc.coroutine.define @ProjectionAcrossYieldCoroutine
+// CHECK-SAME: ([[V:%.+]]: !arc.state<!hw.array<2xi8>>, {{%.+}}: !arc.state<!hw.array<2xi8>>, {{%.+}}: !arc.state<i16>, {{%.+}}: !arc.state<i64>)
+// CHECK: ^bb1({{%.+}}: !arc.state<!hw.array<2xi8>>, {{%.+}}: !arc.state<!hw.array<2xi8>>, {{%.+}}: !arc.state<i16>, {{%.+}}: !arc.state<i64>):
+// CHECK:   arc.state_write [[V]]
+// CHECK:   arc.coroutine.yield ({{.+}}), ^bb2
+// CHECK: ^bb2({{%.+}}: !arc.state<!hw.array<2xi8>>, {{%.+}}: !arc.state<!hw.array<2xi8>>, {{%.+}}: !arc.state<i16>, {{%.+}}: !arc.state<i64>):
+// CHECK:   [[OLD:%.+]] = arc.state_read [[V]]
+// CHECK:   [[NEW:%.+]] = hw.array_inject [[OLD]]
+// CHECK:   arc.state_write [[V]] = [[NEW]]
+arc.coroutine.define @ProjectionAcrossYieldCoroutine(%s: !llhd.ref<!hw.array<2xi8>>) -> (i1, i64) {
+  %c1_i1 = hw.constant 1 : i1
+  %never = hw.constant -1 : i64
+  %a = hw.constant 1 : i8
+  %b = hw.constant 2 : i8
+  %mask = hw.constant 0 : i1
+  arc.coroutine.yield (%mask, %never : i1, i64), ^bb1
+^bb1(%s1: !llhd.ref<!hw.array<2xi8>>):
+  %e = llhd.sig.array_get %s[%c1_i1] : <!hw.array<2xi8>>
+  llhd.assign %e, %a : i8
+  arc.coroutine.yield (%mask, %never : i1, i64), ^bb2(%e : !llhd.ref<i8>)
+^bb2(%s2: !llhd.ref<!hw.array<2xi8>>, %e2: !llhd.ref<i8>):
+  llhd.assign %e2, %b : i8
+  arc.coroutine.halt %mask, %never : i1, i64
+}
+
+// CHECK-LABEL: arc.model @ProjectionAcrossYieldCoroutineInstance
+hw.module @ProjectionAcrossYieldCoroutineInstance(out o: !hw.array<2xi8>) {
+  // CHECK: arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!hw.array<2xi8>>
+  %zero = hw.constant 0 : i8
+  %init = hw.array_create %zero, %zero : i8
+  %s = llhd.sig %init : <!hw.array<2xi8>>
+  arc.coroutine.instance @ProjectionAcrossYieldCoroutine(%s) sensitive [false] : (!llhd.ref<!hw.array<2xi8>>) -> ()
+  %p = llhd.prb %s : !hw.array<2xi8>
+  hw.output %p : !hw.array<2xi8>
+}

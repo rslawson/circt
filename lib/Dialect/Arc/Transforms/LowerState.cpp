@@ -992,6 +992,106 @@ static SmallVector<Type, 6> getSignalStorageTypes(llhd::RefType type) {
   return signals::getStorageTypes(type.getNestedType());
 }
 
+/// Collect the values a block argument may receive from its predecessors.
+/// Returns false if the argument is not forwarded by all predecessors, as is
+/// the case for the coroutine arguments passed to resume blocks.
+static bool getIncomingValues(BlockArgument arg,
+                              SmallVectorImpl<Value> &incoming) {
+  for (auto &use : arg.getOwner()->getUses()) {
+    auto branchOp = dyn_cast<BranchOpInterface>(use.getOwner());
+    if (!branchOp)
+      return false;
+    auto operands = branchOp.getSuccessorOperands(use.getOperandNumber());
+    if (arg.getArgNumber() < operands.getProducedOperandCount() ||
+        arg.getArgNumber() >= operands.size())
+      return false;
+    incoming.push_back(operands[arg.getArgNumber()]);
+  }
+  return true;
+}
+
+/// Move the projection ops defining `value` into the entry block, if their
+/// operands are available there. Projections have no side effects, so this
+/// makes them available throughout the body.
+static bool hoistIntoEntryBlock(Value value, Block *entryBlock) {
+  // Visit the values in post-order, such that the operands of an op are moved
+  // into the entry block before the op itself.
+  SmallVector<std::pair<Value, bool>> worklist; // value, operands visited
+  worklist.push_back({value, false});
+  while (!worklist.empty()) {
+    auto [current, operandsVisited] = worklist.back();
+    if (current.getParentBlock() == entryBlock) {
+      worklist.pop_back();
+      continue;
+    }
+    auto *op = current.getDefiningOp();
+    if (!op || !signals::isProjection(op))
+      return false;
+    if (operandsVisited) {
+      worklist.pop_back();
+      op->moveBefore(entryBlock->getTerminator());
+      continue;
+    }
+    worklist.back().second = true;
+    for (auto operand : llvm::reverse(op->getOperands()))
+      worklist.push_back({operand, false});
+  }
+  return true;
+}
+
+/// Replace block arguments of reference type that receive the same reference
+/// on all paths with that reference, defined in the entry block. Process
+/// lowering may carry projections of signal arguments, such as an element of
+/// an array, across suspension points this way.
+static void forwardInvariantRefBlockArgs(Region &body) {
+  auto *entryBlock = &body.front();
+
+  // Find the reference each argument receives, following other arguments.
+  SmallVector<std::pair<BlockArgument, Value>> replacements;
+  for (auto &block : body) {
+    if (&block == entryBlock)
+      continue;
+    for (auto arg : block.getArguments()) {
+      if (!isa<llhd::RefType>(arg.getType()))
+        continue;
+      Value leaf;
+      bool invariant = true;
+      SmallVector<Value> worklist({arg});
+      DenseSet<Value> visited;
+      while (invariant && !worklist.empty()) {
+        auto value = worklist.pop_back_val();
+        if (!visited.insert(value).second)
+          continue;
+        auto blockArg = dyn_cast<BlockArgument>(value);
+        if (blockArg && blockArg.getOwner() != entryBlock) {
+          invariant = getIncomingValues(blockArg, worklist);
+          continue;
+        }
+        if ((leaf && leaf != value) || !hoistIntoEntryBlock(value, entryBlock))
+          invariant = false;
+        leaf = value;
+      }
+      if (invariant && leaf)
+        replacements.push_back({arg, leaf});
+    }
+  }
+  if (replacements.empty())
+    return;
+
+  // Replace the arguments and remove them along with their incoming values.
+  for (auto [arg, leaf] : replacements)
+    arg.replaceAllUsesWith(leaf);
+  for (auto [arg, leaf] : llvm::reverse(replacements)) {
+    auto *block = arg.getOwner();
+    for (auto &use : block->getUses()) {
+      auto branchOp = cast<BranchOpInterface>(use.getOwner());
+      auto operands = branchOp.getSuccessorOperands(use.getOperandNumber());
+      operands.erase(arg.getArgNumber());
+    }
+    block->eraseArgument(arg.getArgNumber());
+  }
+}
+
 /// Lower the signal reference arguments of a coroutine. Each `!llhd.ref<T>`
 /// argument is expanded into arguments holding the states of the signal's
 /// value and shadow storage, and probes and drives of the signal in the body
@@ -1031,6 +1131,7 @@ LogicalResult ModuleLowering::lowerCoroutineSignalArgs(
       if (!signals::isSupportedType(refType.getNestedType()))
         return defineOp.emitOpError()
                << "has signal argument of unsupported type " << refType;
+  forwardInvariantRefBlockArgs(defineOp.getBody());
 
   // Compute the new argument types.
   SmallVector<Type> newArgTypes;
