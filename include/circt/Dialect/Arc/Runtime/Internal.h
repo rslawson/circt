@@ -13,7 +13,11 @@
 #ifndef CIRCT_DIALECT_ARC_RUNTIME_INTERNAL_H
 #define CIRCT_DIALECT_ARC_RUNTIME_INTERNAL_H
 
+#include "llvm/ADT/APInt.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
+
 #include <cassert>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 
@@ -25,6 +29,17 @@ namespace circt::arc::runtime::impl {
   assert(false && "ArcRuntime Internal Error");
   abort();
 }
+
+/// Parse a `$readmemh` or `$readmemb` file and call `callback` for every word
+/// in it, with its address. The first word is at `startAddress`, unless the
+/// file specifies an address. The callback updates the address for the next
+/// word, and returns false to stop. Returns false if the file could not be
+/// read.
+bool forEachMemWord(
+    const char *fileName, bool isBinary, uint32_t wordBits,
+    int64_t startAddress,
+    llvm::function_ref<bool(int64_t &address, const llvm::APInt &word)>
+        callback);
 
 } // namespace circt::arc::runtime::impl
 

@@ -159,6 +159,14 @@ func.func @ReadMemSliceUnpaired(%arg0: !sim.dstring, %arg1: !hw.array<16xi8>, %a
 
 // -----
 
+func.func @ReadMemAssocSlice(%arg0: !sim.dstring, %arg1: !sim.assoc_array<i8, i32>, %arg2: i32) {
+  // expected-error @below {{associative array memories must have a single dimension and no slice or enumeration values}}
+  %0 = sim.sv.readmem %arg0, %arg1 slice[%arg2, %arg2] {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !sim.assoc_array<i8, i32>
+  return
+}
+
+// -----
+
 func.func @ReadMemDimsMismatch(%arg0: !sim.dstring, %arg1: !hw.array<16xi8>) {
   // expected-error @below {{'dimLows' and 'dimDescending' must have one entry per unpacked dimension}}
   %0 = sim.sv.readmem %arg0, %arg1 {dimDescending = array<i1: false, false>, dimLows = array<i64: 0>} : !hw.array<16xi8>

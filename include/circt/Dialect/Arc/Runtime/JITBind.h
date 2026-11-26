@@ -80,6 +80,9 @@ struct APICallbacks {
   int32_t (*fnAssocPrev)(const void *array, const uint64_t *key,
                          uint64_t *prevKey, uint32_t keyBits);
   uint8_t (*fnAssocEqual)(const void *lhs, const void *rhs);
+  void *(*fnAssocReadMem)(void *array, const char *fileName, uint32_t keyBits,
+                          uint32_t valueBits, uint8_t isBinary,
+                          int64_t startAddress, int64_t finishAddress);
 
   static constexpr char symNameAllocInstance[] = "arcRuntimeIR_allocInstance";
   static constexpr char symNameDeleteInstance[] = "arcRuntimeIR_deleteInstance";
@@ -129,6 +132,7 @@ struct APICallbacks {
   static constexpr char symNameAssocNext[] = "arcRuntimeIR_assocNext";
   static constexpr char symNameAssocPrev[] = "arcRuntimeIR_assocPrev";
   static constexpr char symNameAssocEqual[] = "arcRuntimeIR_assocEqual";
+  static constexpr char symNameAssocReadMem[] = "arcRuntimeIR_assocReadMem";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

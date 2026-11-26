@@ -472,6 +472,9 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameAssocEqual,
                               runtimeCallbacks.fnAssocEqual);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocReadMem,
+                              runtimeCallbacks.fnAssocReadMem);
     return symbolMap;
   });
 }

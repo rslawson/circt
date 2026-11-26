@@ -1192,12 +1192,15 @@ struct StmtVisitor {
     SmallVector<bool> dimDescs;
     const slang::ast::Type *elemSvTy = curTy;
 
-    if (curTy->isAssociativeArray()) {
-      mlir::emitError(loc) << "unsupported: $readmem into associative array";
-      return failure();
-    }
-
-    if (const auto *queueTy = curTy->as_if<slang::ast::QueueType>()) {
+    if (const auto *assocTy =
+            curTy->as_if<slang::ast::AssociativeArrayType>()) {
+      // Associative arrays are loaded at the addresses given by the file,
+      // which become the keys (§21.4.1). Slang ensures their index type is
+      // integral.
+      dimLows.push_back(0);
+      dimDescs.push_back(false);
+      elemSvTy = &assocTy->elementType.getCanonicalType();
+    } else if (const auto *queueTy = curTy->as_if<slang::ast::QueueType>()) {
       dimLows.push_back(0);
       dimDescs.push_back(false);
       elemSvTy = &queueTy->elementType.getCanonicalType();
@@ -1232,6 +1235,11 @@ struct StmtVisitor {
     // cannot be represented in the attribute.
     DenseI64ArrayAttr enumValuesAttr;
     if (const auto *enumTy = elemSvTy->as_if<slang::ast::EnumType>()) {
+      if (curTy->isAssociativeArray()) {
+        mlir::emitError(loc)
+            << "unsupported: $readmem into associative array of enumerations";
+        return failure();
+      }
       if (enumTy->getBitWidth() > 64) {
         mlir::emitError(loc)
             << "unsupported: $readmem into enumeration wider than 64 bits";

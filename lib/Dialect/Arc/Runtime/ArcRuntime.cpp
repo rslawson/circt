@@ -417,26 +417,20 @@ uint8_t arcRuntimeIR_valuePlusArgsString(const char *format,
 
 // --- Memory Loading ---
 
-void arcRuntimeIR_readMem(const char *fileName, uint8_t *memory,
-                          uint64_t numWords, uint32_t wordBits,
-                          uint32_t wordStride, uint8_t isBinary,
-                          uint8_t descending, int64_t lowAddress,
-                          int64_t startAddress, int64_t finishAddress) {
+bool circt::arc::runtime::impl::forEachMemWord(
+    const char *fileName, bool isBinary, uint32_t wordBits,
+    int64_t startAddress,
+    llvm::function_ref<bool(int64_t &address, const llvm::APInt &word)>
+        callback) {
   auto buffer = llvm::MemoryBuffer::getFile(fileName, /*IsText=*/true);
   if (!buffer) {
     std::cerr << "WARNING: $readmem" << (isBinary ? 'b' : 'h')
               << ": cannot open file \"" << fileName << "\"" << std::endl;
-    return;
+    return false;
   }
 
-  // Determine the range of addresses to load and the direction.
-  int64_t highAddress = lowAddress + static_cast<int64_t>(numWords) - 1;
-  int64_t address = startAddress >= 0 ? startAddress : lowAddress;
-  int64_t lastAddress = finishAddress >= 0 ? finishAddress : highAddress;
-  int64_t step = lastAddress < address ? -1 : 1;
+  int64_t address = startAddress;
   unsigned radix = isBinary ? 2 : 16;
-  unsigned numBytes = (wordBits + 7) / 8;
-
   llvm::StringRef text = (*buffer)->getBuffer();
   while (!text.empty()) {
     // Skip whitespace and comments.
@@ -464,7 +458,7 @@ void arcRuntimeIR_readMem(const char *fileName, uint8_t *memory,
       if (token.getAsInteger(16, newAddress)) {
         std::cerr << "WARNING: $readmem: invalid address in file \"" << fileName
                   << "\"" << std::endl;
-        return;
+        return false;
       }
       address = static_cast<int64_t>(newAddress);
       continue;
@@ -484,23 +478,44 @@ void arcRuntimeIR_readMem(const char *fileName, uint8_t *memory,
     if (llvm::StringRef(digits).getAsInteger(radix, word)) {
       std::cerr << "WARNING: $readmem: invalid word \"" << token.str()
                 << "\" in file \"" << fileName << "\"" << std::endl;
-      return;
+      return false;
     }
     word = word.zextOrTrunc(std::max(wordBits, 1u));
-
-    // Store the word if its address is within the memory and the range to be
-    // loaded.
-    if (address < lowAddress || address > highAddress)
-      return;
-    auto index = descending ? address - lowAddress : highAddress - address;
-    auto *ptr = memory + index * wordStride;
-    for (unsigned i = 0; i < numBytes; ++i)
-      ptr[i] = word.extractBitsAsZExtValue(
-          std::min(8u, word.getBitWidth() - i * 8), i * 8);
-    if (address == lastAddress)
-      return;
-    address += step;
+    if (!callback(address, word))
+      return true;
   }
+  return true;
+}
+
+void arcRuntimeIR_readMem(const char *fileName, uint8_t *memory,
+                          uint64_t numWords, uint32_t wordBits,
+                          uint32_t wordStride, uint8_t isBinary,
+                          uint8_t descending, int64_t lowAddress,
+                          int64_t startAddress, int64_t finishAddress) {
+  // Determine the range of addresses to load and the direction.
+  int64_t highAddress = lowAddress + static_cast<int64_t>(numWords) - 1;
+  int64_t firstAddress = startAddress >= 0 ? startAddress : lowAddress;
+  int64_t lastAddress = finishAddress >= 0 ? finishAddress : highAddress;
+  int64_t step = lastAddress < firstAddress ? -1 : 1;
+  unsigned numBytes = (wordBits + 7) / 8;
+
+  circt::arc::runtime::impl::forEachMemWord(
+      fileName, isBinary, wordBits, firstAddress,
+      [&](int64_t &address, const llvm::APInt &word) {
+        // Store the word if its address is within the memory and the range to
+        // be loaded.
+        if (address < lowAddress || address > highAddress)
+          return false;
+        auto index = descending ? address - lowAddress : highAddress - address;
+        auto *ptr = memory + index * wordStride;
+        for (unsigned i = 0; i < numBytes; ++i)
+          ptr[i] = word.extractBitsAsZExtValue(
+              std::min(8u, word.getBitWidth() - i * 8), i * 8);
+        if (address == lastAddress)
+          return false;
+        address += step;
+        return true;
+      });
 }
 
 // --- File I/O ---
@@ -666,7 +681,8 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_assocLast,
                                              &arcRuntimeIR_assocNext,
                                              &arcRuntimeIR_assocPrev,
-                                             &arcRuntimeIR_assocEqual};
+                                             &arcRuntimeIR_assocEqual,
+                                             &arcRuntimeIR_assocReadMem};
 
 const APICallbacks &getArcRuntimeAPICallbacks() { return apiCallbacksGlobal; }
 

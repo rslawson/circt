@@ -2025,6 +2025,9 @@ struct SVReadMemOpLowering : public OpConversionPattern<sim::SVReadMemOp> {
   matchAndRewrite(sim::SVReadMemOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     auto loc = op.getLoc();
+    if (auto assocType =
+            dyn_cast<sim::AssocArrayType>(op.getMemory().getType()))
+      return lowerAssocArray(op, adaptor, rewriter, assocType);
     auto arrayType = dyn_cast<hw::ArrayType>(op.getMemory().getType());
     if (!arrayType || !isa<IntegerType>(arrayType.getElementType()))
       return rewriter.notifyMatchFailure(op, "only arrays of integers");
@@ -2047,6 +2050,51 @@ struct SVReadMemOpLowering : public OpConversionPattern<sim::SVReadMemOp> {
                             adaptor.getStartAddr(), adaptor.getFinishAddr())))
       return failure();
     rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, llvmArrayType, slot);
+    return success();
+  }
+
+  /// Load the words of the file into an associative array, keyed by their
+  /// addresses.
+  LogicalResult lowerAssocArray(sim::SVReadMemOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter,
+                                sim::AssocArrayType assocType) const {
+    auto loc = op.getLoc();
+    auto keyType = dyn_cast<IntegerType>(assocType.getIndexType());
+    auto valueType = dyn_cast<IntegerType>(assocType.getElementType());
+    if (!keyType || !valueType)
+      return rewriter.notifyMatchFailure(op, "only integer keys and values");
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i8Type = rewriter.getI8Type();
+    auto i32Type = rewriter.getI32Type();
+    auto i64Type = rewriter.getI64Type();
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, op->getParentOfType<ModuleOp>(),
+        runtime::APICallbacks::symNameAssocReadMem,
+        {ptrType, ptrType, i32Type, i32Type, i8Type, i64Type, i64Type},
+        ptrType);
+    if (failed(func))
+      return failure();
+    auto toI64 = [&](Value value) -> Value {
+      if (!value)
+        return LLVM::ConstantOp::create(rewriter, loc, i64Type,
+                                        rewriter.getI64IntegerAttr(-1));
+      return LLVM::SExtOp::create(rewriter, loc, i64Type, value);
+    };
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getMemory(), adaptor.getFilename(),
+                   LLVM::ConstantOp::create(
+                       rewriter, loc, i32Type,
+                       rewriter.getI32IntegerAttr(keyType.getWidth())),
+                   LLVM::ConstantOp::create(
+                       rewriter, loc, i32Type,
+                       rewriter.getI32IntegerAttr(valueType.getWidth())),
+                   LLVM::ConstantOp::create(
+                       rewriter, loc, i8Type,
+                       rewriter.getI8IntegerAttr(op.getIsBinary() ? 1 : 0)),
+                   toI64(adaptor.getStartAddr()),
+                   toI64(adaptor.getFinishAddr())});
+    rewriter.replaceOp(op, call.getResults());
     return success();
   }
 };

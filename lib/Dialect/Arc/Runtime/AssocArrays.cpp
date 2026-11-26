@@ -30,9 +30,13 @@
 //===----------------------------------------------------------------------===//
 
 #include "circt/Dialect/Arc/Runtime/IRInterface.h"
+#include "circt/Dialect/Arc/Runtime/Internal.h"
+#include "llvm/ADT/STLExtras.h"
 
+#include <algorithm>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 /// A map from keys to values, both as big-endian byte strings of fixed size.
@@ -45,12 +49,13 @@ struct AssocHandle {
   AssocMap *map;
   bool owned;
 };
+} // namespace
 
-unsigned numBytes(uint32_t numBits) { return (numBits + 7) / 8; }
+static unsigned numBytes(uint32_t numBits) { return (numBits + 7) / 8; }
 
 /// Convert an integer passed as little-endian 64-bit words into a big-endian
 /// byte string.
-std::string toBytes(const uint64_t *words, uint32_t numBits) {
+static std::string toBytes(const uint64_t *words, uint32_t numBits) {
   unsigned n = numBytes(numBits);
   std::string bytes(n, '\0');
   for (unsigned i = 0; i < n; ++i) {
@@ -63,7 +68,8 @@ std::string toBytes(const uint64_t *words, uint32_t numBits) {
 }
 
 /// Convert a big-endian byte string back into little-endian 64-bit words.
-void fromBytes(const std::string &bytes, uint64_t *words, uint32_t numBits) {
+static void fromBytes(const std::string &bytes, uint64_t *words,
+                      uint32_t numBits) {
   unsigned numWords = (numBits + 63) / 64;
   for (unsigned i = 0; i < numWords; ++i)
     words[i] = 0;
@@ -73,24 +79,23 @@ void fromBytes(const std::string &bytes, uint64_t *words, uint32_t numBits) {
                     << ((i % 8) * 8);
 }
 
-AssocHandle *newHandle(AssocMap *map, bool owned = false) {
+static AssocHandle *newHandle(AssocMap *map, bool owned = false) {
   return new AssocHandle{map, owned};
 }
 
-AssocMap *copyMap(const AssocHandle *handle) {
+static AssocMap *copyMap(const AssocHandle *handle) {
   auto *map = new AssocMap();
   if (handle)
     map->entries = handle->map->entries;
   return map;
 }
 
-const std::map<std::string, std::string> &getEntries(const void *array) {
+static const std::map<std::string, std::string> &getEntries(const void *array) {
   static const std::map<std::string, std::string> empty;
   if (!array)
     return empty;
   return static_cast<const AssocHandle *>(array)->map->entries;
 }
-} // namespace
 
 void *arcRuntimeIR_assocSet(void *array, const uint64_t *key, uint32_t keyBits,
                             const uint64_t *value, uint32_t valueBits) {
@@ -199,4 +204,31 @@ uint8_t arcRuntimeIR_assocEqual(const void *lhs, const void *rhs) {
   if (lhs == rhs)
     return 1;
   return getEntries(lhs) == getEntries(rhs) ? 1 : 0;
+}
+
+void *arcRuntimeIR_assocReadMem(void *array, const char *fileName,
+                                uint32_t keyBits, uint32_t valueBits,
+                                uint8_t isBinary, int64_t startAddress,
+                                int64_t finishAddress) {
+  auto *map = copyMap(static_cast<AssocHandle *>(array));
+  int64_t firstAddress = std::max<int64_t>(startAddress, 0);
+  int64_t step = finishAddress >= 0 && finishAddress < firstAddress ? -1 : 1;
+  std::vector<uint64_t> keyWords(std::max((keyBits + 63) / 64, 1u));
+  std::vector<uint64_t> valueWords(std::max((valueBits + 63) / 64, 1u));
+  circt::arc::runtime::impl::forEachMemWord(
+      fileName, isBinary, valueBits, firstAddress,
+      [&](int64_t &address, const llvm::APInt &word) {
+        llvm::fill(keyWords, 0);
+        keyWords[0] = static_cast<uint64_t>(address);
+        auto extWord = word.zextOrTrunc(valueWords.size() * 64);
+        std::copy_n(extWord.getRawData(), valueWords.size(),
+                    valueWords.begin());
+        map->entries[toBytes(keyWords.data(), keyBits)] =
+            toBytes(valueWords.data(), valueBits);
+        if (address == finishAddress)
+          return false;
+        address += step;
+        return true;
+      });
+  return newHandle(map);
 }

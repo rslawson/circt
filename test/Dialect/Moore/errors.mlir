@@ -249,7 +249,7 @@ func.func @ReadMemDimsMismatch(%arg0: !moore.string, %arg1: !moore.ref<uarray<16
 // -----
 
 func.func @ReadMemBadDest(%arg0: !moore.string, %arg1: !moore.ref<i8>) {
-  // expected-error @below {{'dest' must reference an unpacked array or queue}}
+  // expected-error @below {{'dest' must reference an unpacked array, queue, or associative array}}
   moore.builtin.readmem hex %arg0, %arg1 {dimDescending = array<i1: false>, dimLows = array<i64: 0>} : !moore.ref<i8>
   return
 }

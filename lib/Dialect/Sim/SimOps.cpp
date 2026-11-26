@@ -811,6 +811,10 @@ LogicalResult SVReadMemOp::verify() {
   if (getDimLows().empty() || getDimLows().size() != getDimDescending().size())
     return emitOpError("'dimLows' and 'dimDescending' must have one entry per "
                        "unpacked dimension");
+  if (isa<AssocArrayType>(getMemory().getType()) &&
+      (getDimLows().size() != 1 || getSliceLeft() || getEnumValues()))
+    return emitOpError("associative array memories must have a single "
+                       "dimension and no slice or enumeration values");
   return success();
 }
 
