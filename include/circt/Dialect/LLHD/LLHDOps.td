@@ -159,6 +159,7 @@ def SignalOp : LLHDOp<"sig", [
     `` custom<ImplicitSSAName>($name) ($init^)? attr-dict
     `:` type($result)
   }];
+  let hasCanonicalizeMethod = 1;
 }
 
 def NetKindAttr : I32EnumAttr<"NetKind", "Net type kind", [

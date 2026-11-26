@@ -99,6 +99,34 @@ static Value getValueAtIndex(OpBuilder &builder, Location loc, Value val,
       });
 }
 
+/// Remove signals local to a procedural region that are never probed. Nothing
+/// outside the region can observe them, so their drives have no effect.
+LogicalResult SignalOp::canonicalize(SignalOp op, PatternRewriter &rewriter) {
+  if (!isInProceduralRegion(op))
+    return failure();
+  SmallVector<Operation *> users;
+  SmallVector<Value> worklist({op.getResult()});
+  while (!worklist.empty()) {
+    auto ref = worklist.pop_back_val();
+    for (auto *user : ref.getUsers()) {
+      if (isa<SigExtractOp, SigArrayGetOp, SigArraySliceOp, SigStructExtractOp>(
+              user)) {
+        worklist.push_back(user->getResult(0));
+      } else if (auto driveOp = dyn_cast<DriveLikeOp>(user)) {
+        if (driveOp.getDriven() != ref)
+          return failure();
+      } else {
+        return failure();
+      }
+      users.push_back(user);
+    }
+  }
+  for (auto *user : llvm::reverse(users))
+    rewriter.eraseOp(user);
+  rewriter.eraseOp(op);
+  return success();
+}
+
 void SignalOp::getAsmResultNames(OpAsmSetValueNameFn setNameFn) {
   if (getName() && !getName()->empty())
     setNameFn(getResult(), *getName());
