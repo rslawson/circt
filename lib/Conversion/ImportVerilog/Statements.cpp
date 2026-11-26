@@ -920,11 +920,12 @@ struct StmtVisitor {
   // Handle immediate assertion statements.
   LogicalResult visit(const slang::ast::ImmediateAssertionStatement &stmt) {
     // If the design controls assertions with `$assertoff` and friends, only
-    // check the assertion while assertions are enabled.
-    if (!context.assertionsEnabledGlobal)
+    // check the assertion while it is enabled.
+    auto enableGlobal = context.getAssertionEnable(stmt);
+    if (!enableGlobal)
       return convertImmediateAssertion(stmt);
-    auto enabledRef = moore::GetGlobalVariableOp::create(
-        builder, loc, context.assertionsEnabledGlobal);
+    auto enabledRef =
+        moore::GetGlobalVariableOp::create(builder, loc, enableGlobal);
     Value enabled = moore::ReadOp::create(builder, loc, enabledRef);
     enabled = moore::ToBuiltinIntOp::create(builder, loc, enabled);
     Block &exitBlock = createBlock();
@@ -1034,12 +1035,31 @@ struct StmtVisitor {
     else
       propertySpec = &(stmt.propertySpec);
 
+    // If the design controls assertions with `$assertoff` and friends, only
+    // check the assertion while it is enabled.
+    auto enableGlobal = context.getAssertionEnable(stmt);
+    auto readEnableGlobal = [&]() -> Value {
+      auto enabledRef =
+          moore::GetGlobalVariableOp::create(builder, loc, enableGlobal);
+      return moore::ReadOp::create(builder, loc, enabledRef);
+    };
+
     if (auto *disableIff =
             propertySpec->as_if<slang::ast::DisableIffAssertionExpr>()) {
       // Lower disableIff by negating it and passing as the "enable" operand
       // to the verif.assert/verif.assume instructions.
       auto disableCond = context.convertRvalueExpression(disableIff->condition);
-      auto enableCond = moore::NotOp::create(builder, loc, disableCond);
+      Value enableCond = moore::NotOp::create(builder, loc, disableCond);
+      if (enableGlobal) {
+        enableCond = context.convertToBool(enableCond);
+        if (!enableCond)
+          return failure();
+        if (auto type = dyn_cast<moore::IntType>(enableCond.getType());
+            type && type.getDomain() == Domain::FourValued)
+          enableCond = moore::LogicToIntOp::create(builder, loc, enableCond);
+        enableCond =
+            moore::AndOp::create(builder, loc, enableCond, readEnableGlobal());
+      }
 
       enable = context.convertToI1(enableCond);
 
@@ -1053,6 +1073,8 @@ struct StmtVisitor {
       }
     } else {
       property = context.convertAssertionExpression(stmt.propertySpec, loc);
+      if (enableGlobal)
+        enable = context.convertToI1(readEnableGlobal());
     }
 
     if (!property)
@@ -1322,18 +1344,12 @@ struct StmtVisitor {
       return true;
     }
 
-    // Assertion control tasks (`$assertoff`, `$asserton`, `$assertkill`). These
-    // enable or disable all immediate assertions, ignoring any levels and
-    // scopes given as arguments.
+    // Assertion control tasks (`$assertoff`, `$asserton`, `$assertkill`).
     if (nameId == ksn::AssertOff || nameId == ksn::AssertOn ||
         nameId == ksn::AssertKill) {
-      assert(context.assertionsEnabledGlobal &&
-             "assertion control global must have been created");
-      auto enabledRef = moore::GetGlobalVariableOp::create(
-          builder, loc, context.assertionsEnabledGlobal);
-      auto value = moore::ConstantOp::create(
-          builder, loc, moore::Domain::TwoValued, nameId == ksn::AssertOn);
-      moore::BlockingAssignOp::create(builder, loc, enabledRef, value);
+      if (failed(context.convertAssertionControl(nameId == ksn::AssertOn, args,
+                                                 loc)))
+        return failure();
       return true;
     }
 
@@ -2011,10 +2027,8 @@ LogicalResult Context::convertStatement(const slang::ast::Statement &stmt) {
 // Monitor support
 //===----------------------------------------------------------------------===//
 
-void Context::createAssertionControlGlobalIfUsed() {
-  // Check whether any assertion control task is called anywhere.
+void Context::detectAssertionControl() {
   using ksn = slang::parsing::KnownSystemName;
-  bool used = false;
   compilation.getRoot().visit(slang::ast::makeVisitor(
       // The visitor recurses into nested expressions through slang's AST
       // traversal.
@@ -2026,28 +2040,108 @@ void Context::createAssertionControlGlobalIfUsed() {
           auto nameId = info->subroutine->knownNameId;
           if (nameId == ksn::AssertOff || nameId == ksn::AssertOn ||
               nameId == ksn::AssertKill)
-            used = true;
+            assertionControlUsed = true;
         }
         visitor.visitDefault(call);
       }));
-  if (!used)
-    return;
+}
+
+moore::GlobalVariableOp
+Context::getAssertionEnable(const slang::ast::Statement &stmt) {
+  if (!assertionControlUsed || !stmt.syntax)
+    return {};
+  auto &global = assertionEnables[stmt.syntax];
+  if (global)
+    return global;
 
   OpBuilder::InsertionGuard guard(builder);
   builder.setInsertionPointToStart(intoModuleOp.getBody());
-  auto loc = intoModuleOp.getLoc();
+  auto loc = convertLocation(stmt.sourceRange);
   auto i1Type = moore::IntType::getInt(getContext(), 1);
-  assertionsEnabledGlobal = moore::GlobalVariableOp::create(
-      builder, loc, "__assertions_enabled", /*sym_visibility=*/{}, i1Type);
-  {
-    OpBuilder::InsertionGuard initGuard(builder);
-    builder.setInsertionPointToStart(
-        &assertionsEnabledGlobal.getInitRegion().emplaceBlock());
-    auto trueVal =
-        moore::ConstantOp::create(builder, loc, moore::Domain::TwoValued, true);
-    moore::YieldOp::create(builder, loc, trueVal);
+  global = moore::GlobalVariableOp::create(builder, loc, "__assertion_enabled",
+                                           /*sym_visibility=*/{}, i1Type);
+  builder.setInsertionPointToStart(&global.getInitRegion().emplaceBlock());
+  auto trueValue =
+      moore::ConstantOp::create(builder, loc, moore::Domain::TwoValued, true);
+  moore::YieldOp::create(builder, loc, trueValue);
+  symbolTable.insert(global);
+  return global;
+}
+
+/// Collect the assertions in `symbol` and the instances nested in it, down to
+/// `levels` levels of instances below it if `levels` is non-zero. See IEEE
+/// 1800-2017 § 20.12 "Assertion control system tasks".
+static void collectAssertions(
+    const slang::ast::Symbol &symbol, unsigned levels,
+    llvm::MapVector<const void *, const slang::ast::Statement *> &assertions) {
+  auto addAssertion = [&](const slang::ast::Statement &stmt) {
+    if (stmt.syntax)
+      assertions.insert({stmt.syntax, &stmt});
+  };
+  // The number of levels of instances below `symbol` being visited.
+  unsigned depth = 0;
+  // The visitor recurses into nested symbols and statements through slang's
+  // AST traversal.
+  // NOLINTBEGIN(misc-no-recursion)
+  auto visitor = slang::ast::makeVisitor(
+      [&](auto &visitor, const slang::ast::InstanceSymbol &instance) {
+        if (&instance == &symbol) {
+          visitor.visitDefault(instance);
+          return;
+        }
+        if (levels != 0 && depth + 1 >= levels)
+          return;
+        ++depth;
+        visitor.visitDefault(instance);
+        --depth;
+      },
+      [&](auto &visitor, const slang::ast::ImmediateAssertionStatement &stmt) {
+        addAssertion(stmt);
+        visitor.visitDefault(stmt);
+      },
+      [&](auto &visitor, const slang::ast::ConcurrentAssertionStatement &stmt) {
+        addAssertion(stmt);
+        visitor.visitDefault(stmt);
+      });
+  // NOLINTEND(misc-no-recursion)
+  symbol.visit(visitor);
+}
+
+LogicalResult Context::convertAssertionControl(
+    bool enable, std::span<const slang::ast::Expression *const> args,
+    Location loc) {
+  llvm::MapVector<const void *, const slang::ast::Statement *> assertions;
+
+  // Without scope arguments, the task controls all assertions in the design.
+  if (args.size() <= 1) {
+    collectAssertions(compilation.getRoot(), 0, assertions);
+  } else {
+    auto levelsValue = evaluateConstant(*args[0]);
+    std::optional<uint32_t> levels;
+    if (levelsValue.isInteger())
+      levels = levelsValue.integer().as<uint32_t>();
+    if (!levels)
+      return mlir::emitError(loc)
+             << "unsupported: non-constant levels in assertion control task";
+    for (auto *arg : args.subspan(1)) {
+      const slang::ast::Symbol *symbol = nullptr;
+      if (auto *expr = arg->as_if<slang::ast::ArbitrarySymbolExpression>())
+        symbol = expr->symbol;
+      if (!symbol)
+        return mlir::emitError(convertLocation(arg->sourceRange))
+               << "unsupported: assertion control scope argument";
+      collectAssertions(*symbol, *levels, assertions);
+    }
   }
-  symbolTable.insert(assertionsEnabledGlobal);
+
+  auto value =
+      moore::ConstantOp::create(builder, loc, moore::Domain::TwoValued, enable);
+  for (auto [syntax, stmt] : assertions) {
+    auto global = getAssertionEnable(*stmt);
+    auto ref = moore::GetGlobalVariableOp::create(builder, loc, global);
+    moore::BlockingAssignOp::create(builder, loc, ref, value);
+  }
+  return success();
 }
 
 void Context::ensureMonitorGlobals() {
