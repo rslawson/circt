@@ -697,11 +697,25 @@ struct Context {
   moore::GlobalVariableOp monitorActiveIdGlobal = nullptr;
   moore::GlobalVariableOp monitorEnabledGlobal = nullptr;
 
-  /// Global variable that enables immediate assertions. It is only created if
-  /// the design uses `$assertoff`, `$asserton`, or `$assertkill`, which change
-  /// it. Immediate assertions are only checked while it is set.
-  moore::GlobalVariableOp assertionsEnabledGlobal = nullptr;
-  void createAssertionControlGlobalIfUsed();
+  /// Whether the design uses `$assertoff`, `$asserton`, or `$assertkill`. If
+  /// it does, each assertion is only checked while a global variable that
+  /// enables it is set. The assertion control tasks set or clear the variables
+  /// of the assertions in the scopes they are given.
+  bool assertionControlUsed = false;
+  void detectAssertionControl();
+  /// The global variables enabling assertions, keyed by the syntax of the
+  /// assertion statement. Instances of the same module share the syntax, so
+  /// assertion control applies to all instances of a module.
+  DenseMap<const void *, moore::GlobalVariableOp> assertionEnables;
+  /// Get the global variable enabling an assertion, if assertion control is
+  /// used in the design.
+  moore::GlobalVariableOp getAssertionEnable(const slang::ast::Statement &stmt);
+  /// Convert a call of `$asserton` (`enable` set), `$assertoff`, or
+  /// `$assertkill` with the given levels and scope arguments.
+  LogicalResult
+  convertAssertionControl(bool enable,
+                          std::span<const slang::ast::Expression *const> args,
+                          Location loc);
 
   /// Global variable ops for `$timeformat` state management. These are created
   /// on demand by `ensureTimeFormatGlobal()`.

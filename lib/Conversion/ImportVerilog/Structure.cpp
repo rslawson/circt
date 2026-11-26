@@ -1436,9 +1436,9 @@ LogicalResult Context::convertCompilation() {
   // using Slang's LRM clock inference.
   populateSampledValueClocks();
 
-  // Create the global variable for assertion control tasks before converting
-  // any assertions, if the design uses these tasks.
-  createAssertionControlGlobalIfUsed();
+  // Check whether the design uses assertion control tasks before converting
+  // any assertions.
+  detectAssertionControl();
 
   // Visit all top-level declarations in all compilation units. This does not
   // include instantiable constructs like modules, interfaces, and programs,
