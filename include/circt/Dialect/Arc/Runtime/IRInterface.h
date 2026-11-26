@@ -247,5 +247,71 @@ ARC_IR_EXPORT const char *arcRuntimeIR_stringChangeCase(const char *str,
 ARC_IR_EXPORT uint8_t arcRuntimeIR_valuePlusArgsString(const char *format,
                                                        const char **value);
 
+// --- Associative arrays ---
+
+/// Return a copy of an associative array with `value` stored at `key`. Keys and
+/// values are integers of the given number of bits, stored as 64 bit words
+/// starting with the least significant one. A null array is the empty array.
+ARC_IR_EXPORT void *arcRuntimeIR_assocSet(void *array, const uint64_t *key,
+                                          uint32_t keyBits,
+                                          const uint64_t *value,
+                                          uint32_t valueBits);
+
+/// Store `value` at `key` in an associative array, updating the array in place.
+/// Returns a new handle to the array if it changed, or the given handle
+/// otherwise.
+ARC_IR_EXPORT void *
+arcRuntimeIR_assocSetInPlace(void *array, const uint64_t *key, uint32_t keyBits,
+                             const uint64_t *value, uint32_t valueBits);
+
+/// Return a copy of an associative array without the entry at `key`.
+ARC_IR_EXPORT void *arcRuntimeIR_assocDelete(void *array, const uint64_t *key,
+                                             uint32_t keyBits);
+
+/// Take ownership of an associative array. Returns the array if it has not
+/// been owned before, or a copy of it otherwise.
+ARC_IR_EXPORT void *arcRuntimeIR_assocOwn(void *array);
+
+/// Load the value stored at `key` in an associative array, or zero if there is
+/// no such entry.
+ARC_IR_EXPORT void arcRuntimeIR_assocGet(const void *array, const uint64_t *key,
+                                         uint32_t keyBits, uint64_t *value,
+                                         uint32_t valueBits);
+
+/// Return 1 if an associative array has an entry at `key`, and 0 otherwise.
+ARC_IR_EXPORT int32_t arcRuntimeIR_assocExists(const void *array,
+                                               const uint64_t *key,
+                                               uint32_t keyBits);
+
+/// Return the number of entries of an associative array.
+ARC_IR_EXPORT int32_t arcRuntimeIR_assocSize(const void *array);
+
+/// Store the smallest key of an associative array in `key`. Returns 0 if the
+/// array is empty, and 1 otherwise.
+ARC_IR_EXPORT int32_t arcRuntimeIR_assocFirst(const void *array, uint64_t *key,
+                                              uint32_t keyBits);
+
+/// Store the largest key of an associative array in `key`. Returns 0 if the
+/// array is empty, and 1 otherwise.
+ARC_IR_EXPORT int32_t arcRuntimeIR_assocLast(const void *array, uint64_t *key,
+                                             uint32_t keyBits);
+
+/// Store the smallest key greater than `key` in `nextKey`. Returns 0 if there
+/// is no such key, and 1 otherwise.
+ARC_IR_EXPORT int32_t arcRuntimeIR_assocNext(const void *array,
+                                             const uint64_t *key,
+                                             uint64_t *nextKey,
+                                             uint32_t keyBits);
+
+/// Store the largest key smaller than `key` in `prevKey`. Returns 0 if there is
+/// no such key, and 1 otherwise.
+ARC_IR_EXPORT int32_t arcRuntimeIR_assocPrev(const void *array,
+                                             const uint64_t *key,
+                                             uint64_t *prevKey,
+                                             uint32_t keyBits);
+
+/// Return 1 if two associative arrays have the same entries, and 0 otherwise.
+ARC_IR_EXPORT uint8_t arcRuntimeIR_assocEqual(const void *lhs, const void *rhs);
+
 // NOLINTEND(readability-identifier-naming)
 #endif // CIRCT_DIALECT_ARC_RUNTIME_IRINTERFACE_H

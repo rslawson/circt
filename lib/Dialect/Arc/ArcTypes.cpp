@@ -40,9 +40,10 @@ std::optional<uint64_t> circt::arc::computeLLVMBitWidth(Type type) {
   if (auto floatType = dyn_cast<FloatType>(type))
     return floatType.getWidth();
 
-  // States, memories, storage, and dynamic strings are lowered to pointers.
-  // Arcilator only supports 64 bit targets.
-  if (isa<StateType, MemoryType, StorageType, sim::DynamicStringType>(type))
+  // States, memories, storage, dynamic strings, and associative arrays are
+  // lowered to pointers. Arcilator only supports 64 bit targets.
+  if (isa<StateType, MemoryType, StorageType, sim::DynamicStringType,
+          sim::AssocArrayType>(type))
     return 64;
 
   auto computeForArrayType = [&](auto arrayType) -> std::optional<uint64_t> {

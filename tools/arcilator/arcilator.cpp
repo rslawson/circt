@@ -436,6 +436,42 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameValuePlusArgsString,
                               runtimeCallbacks.fnValuePlusArgsString);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocSet,
+                              runtimeCallbacks.fnAssocSet);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocSetInPlace,
+                              runtimeCallbacks.fnAssocSetInPlace);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocDelete,
+                              runtimeCallbacks.fnAssocDelete);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocOwn,
+                              runtimeCallbacks.fnAssocOwn);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocGet,
+                              runtimeCallbacks.fnAssocGet);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocExists,
+                              runtimeCallbacks.fnAssocExists);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocSize,
+                              runtimeCallbacks.fnAssocSize);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocFirst,
+                              runtimeCallbacks.fnAssocFirst);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocLast,
+                              runtimeCallbacks.fnAssocLast);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocNext,
+                              runtimeCallbacks.fnAssocNext);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocPrev,
+                              runtimeCallbacks.fnAssocPrev);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameAssocEqual,
+                              runtimeCallbacks.fnAssocEqual);
     return symbolMap;
   });
 }

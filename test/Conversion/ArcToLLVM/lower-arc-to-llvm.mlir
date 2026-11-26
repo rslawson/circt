@@ -388,6 +388,40 @@ func.func @ReadMem(%mem: !hw.array<4xi8>) -> !hw.array<4xi8> {
   return %0 : !hw.array<4xi8>
 }
 
+// CHECK-LABEL: llvm.func @AssocArrays
+// CHECK-SAME: (%[[KEY:.*]]: i32, %[[VALUE:.*]]: i8)
+func.func @AssocArrays(%key: i32, %value: i8) -> (i8, i32, i32, i1, i32) {
+  // Key and value slots are allocated in the entry block.
+  // CHECK: llvm.alloca %{{.*}} x i64 : (i32) -> !llvm.ptr
+  // CHECK: %[[EMPTY:.*]] = llvm.mlir.zero : !llvm.ptr
+  // CHECK: %[[K:.*]] = llvm.zext %[[KEY]] : i32 to i64
+  // CHECK: llvm.store %[[K]], %[[KSLOT:.*]] : i64, !llvm.ptr
+  // CHECK: %[[V:.*]] = llvm.zext %[[VALUE]] : i8 to i64
+  // CHECK: llvm.store %[[V]], %[[VSLOT:.*]] : i64, !llvm.ptr
+  // CHECK: %[[A1:.*]] = llvm.call @arcRuntimeIR_assocSet(%[[EMPTY]], %[[KSLOT]], {{.*}}, %[[VSLOT]], {{.*}}) : (!llvm.ptr, !llvm.ptr, i32, !llvm.ptr, i32) -> !llvm.ptr
+  // CHECK: %[[A2:.*]] = llvm.call @arcRuntimeIR_assocSetInPlace(%[[A1]], {{.*}}) : (!llvm.ptr, !llvm.ptr, i32, !llvm.ptr, i32) -> !llvm.ptr
+  // CHECK: %[[A3:.*]] = llvm.call @arcRuntimeIR_assocDelete(%[[A2]], {{.*}}) : (!llvm.ptr, !llvm.ptr, i32) -> !llvm.ptr
+  // CHECK: %[[A4:.*]] = llvm.call @arcRuntimeIR_assocOwn(%[[A3]]) : (!llvm.ptr) -> !llvm.ptr
+  // CHECK: llvm.call @arcRuntimeIR_assocGet(%[[A4]], {{.*}}) : (!llvm.ptr, !llvm.ptr, i32, !llvm.ptr, i32) -> ()
+  // CHECK: llvm.call @arcRuntimeIR_assocExists(%[[A4]], {{.*}}) : (!llvm.ptr, !llvm.ptr, i32) -> i32
+  // CHECK: llvm.call @arcRuntimeIR_assocSize(%[[A4]]) : (!llvm.ptr) -> i32
+  // CHECK: llvm.icmp "eq" %[[A4]], %[[A1]] : !llvm.ptr
+  // CHECK: llvm.call @arcRuntimeIR_assocFirst(%[[A4]], {{.*}}) : (!llvm.ptr, !llvm.ptr, i32) -> i32
+  // CHECK: llvm.call @arcRuntimeIR_assocNext(%[[A4]], {{.*}}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i32) -> i32
+  %0 = sim.assoc_array.empty : <i8, i32>
+  %1 = sim.assoc_array.set %0[%key] = %value : <i8, i32>
+  %2 = arc.assoc_array.set_in_place %1[%key] = %value : <i8, i32>
+  %3 = sim.assoc_array.delete index %key of %2 : <i8, i32>
+  %4 = arc.assoc_array.own %3 : <i8, i32>
+  %5 = sim.assoc_array.get %4[%key] : <i8, i32>
+  %6 = sim.assoc_array.exists %key in %4 : <i8, i32>
+  %7 = sim.assoc_array.size %4 : <i8, i32>
+  %8 = arc.assoc_array.identical %4, %1 : <i8, i32>
+  %found, %first = sim.assoc_array.first %4 : <i8, i32>
+  %found2, %next = sim.assoc_array.next %4[%first] : <i8, i32>
+  return %5, %6, %7, %8, %found2 : i8, i32, i32, i1, i32
+}
+
 // CHECK-LABEL: llvm.func @FileIO
 func.func @FileIO(%fmt: !sim.fstring) {
   // CHECK: %[[NAME:.*]] = llvm.mlir.addressof @{{.*}} : !llvm.ptr
