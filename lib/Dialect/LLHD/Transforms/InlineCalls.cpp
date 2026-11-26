@@ -88,12 +88,20 @@ struct InlineCallsPass
 
 void InlineCallsPass::runOnOperation() {
   auto &symbolTable = getAnalysis<SymbolTable>();
-  if (failed(failableParallelForEach(
-          &getContext(), getOperation().getOps<hw::HWModuleOp>(),
-          [&](auto module) {
-            CallStack callStack;
-            return runOnRegion(module.getBody(), symbolTable, callStack);
-          })))
+
+  // Inline calls in modules and in coroutines, which hold the tasks that may
+  // suspend execution.
+  SmallVector<Region *> regions;
+  for (auto &op : getOperation().getOps())
+    if (auto module = dyn_cast<hw::HWModuleOp>(op))
+      regions.push_back(&module.getBody());
+    else if (auto coroutine = dyn_cast<CoroutineOp>(op))
+      regions.push_back(&coroutine.getBody());
+
+  if (failed(failableParallelForEach(&getContext(), regions, [&](auto *region) {
+        CallStack callStack;
+        return runOnRegion(*region, symbolTable, callStack);
+      })))
     signalPassFailure();
 }
 
