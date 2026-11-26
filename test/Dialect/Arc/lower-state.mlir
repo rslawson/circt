@@ -1190,3 +1190,56 @@ hw.module @StructWithStringSignal(in %v: i8) {
   llhd.assign %a, %v : i8
   hw.output
 }
+
+// Signals can hold associative arrays. An update of an entry of the array held
+// by the signal is written back in place if the old array is not used after the
+// drive. Other arrays stored into the signal take ownership of their storage,
+// which copies arrays already owned by another signal. Changes are detected by
+// comparing the array handles.
+// CHECK-LABEL: arc.coroutine.define @AssocArrayCoroutine
+// CHECK-SAME: ([[V:%.+]]: !arc.state<!sim.assoc_array<i8, i32>>, {{%.+}}: !arc.state<!sim.assoc_array<i8, i32>>, {{%.+}}: !arc.state<i1>, {{%.+}}: !arc.state<i64>, [[K:%.+]]: i32, [[D:%.+]]: i8)
+arc.coroutine.define @AssocArrayCoroutine(%s: !llhd.ref<!sim.assoc_array<i8, i32>>, %k: i32, %d: i8) -> (i8, i3, i64) {
+  %never = hw.constant -1 : i64
+  %mask = hw.constant 6 : i3
+  // CHECK: [[P0:%.+]] = arc.state_read [[V]]
+  // CHECK: [[G:%.+]] = sim.assoc_array.get [[P0]][[[K]]]
+  // CHECK: [[SET0:%.+]] = sim.assoc_array.set [[P0]][[[K]]] = [[D]]
+  // CHECK: [[INPLACE:%.+]] = arc.assoc_array.set_in_place [[P0]][[[K]]] = [[D]]
+  // CHECK: [[OLD0:%.+]] = arc.state_read [[V]]
+  // CHECK: arc.state_write [[V]] = [[INPLACE]]
+  // CHECK: [[SAME:%.+]] = arc.assoc_array.identical [[OLD0]], [[INPLACE]]
+  // CHECK: comb.xor [[SAME]], %true
+  %p0 = llhd.prb %s : !sim.assoc_array<i8, i32>
+  %g = sim.assoc_array.get %p0[%k] : <i8, i32>
+  %0 = sim.assoc_array.set %p0[%k] = %d : <i8, i32>
+  llhd.assign %s, %0 : !sim.assoc_array<i8, i32>
+  // The old array is used after the drive, so the update must copy it.
+  // CHECK: [[P1:%.+]] = arc.state_read [[V]]
+  // CHECK: [[SET1:%.+]] = sim.assoc_array.set [[P1]][[[K]]] = [[D]]
+  // CHECK: [[OWN1:%.+]] = arc.assoc_array.own [[SET1]]
+  // CHECK: arc.state_write [[V]] = [[OWN1]]
+  // CHECK: sim.assoc_array.get [[P1]][[[K]]]
+  %p1 = llhd.prb %s : !sim.assoc_array<i8, i32>
+  %1 = sim.assoc_array.set %p1[%k] = %d : <i8, i32>
+  llhd.assign %s, %1 : !sim.assoc_array<i8, i32>
+  %g1 = sim.assoc_array.get %p1[%k] : <i8, i32>
+  // Delayed drives store owned arrays into the shadow storage.
+  // CHECK: [[P2:%.+]] = arc.state_read [[V]]
+  // CHECK: [[SET2:%.+]] = sim.assoc_array.set [[P2]][[[K]]] = [[D]]
+  // CHECK: arc.assoc_array.own [[SET2]]
+  %p2 = llhd.prb %s : !sim.assoc_array<i8, i32>
+  %2 = sim.assoc_array.set %p2[%k] = %d : <i8, i32>
+  %t = llhd.constant_time <0ns, 1d>
+  llhd.drv %s, %2 after %t : !sim.assoc_array<i8, i32>
+  %r = comb.add %g, %g1 : i8
+  arc.coroutine.halt %r, %mask, %never : i8, i3, i64
+}
+
+// CHECK-LABEL: arc.model @AssocArrayCoroutineInstance
+hw.module @AssocArrayCoroutineInstance(in %k: i32, in %d: i8, out r: i8) {
+  // CHECK: arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!sim.assoc_array<i8, i32>>
+  %empty = sim.assoc_array.empty : <i8, i32>
+  %s = llhd.sig %empty : <!sim.assoc_array<i8, i32>>
+  %r = arc.coroutine.instance @AssocArrayCoroutine(%s, %k, %d) sensitive [false, true, true] : (!llhd.ref<!sim.assoc_array<i8, i32>>, i32, i8) -> i8
+  hw.output %r : i8
+}
