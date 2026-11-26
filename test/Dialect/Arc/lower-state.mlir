@@ -1190,3 +1190,37 @@ hw.module @StructWithStringSignal(in %v: i8) {
   llhd.assign %a, %v : i8
   hw.output
 }
+
+// Coroutines pass all states of their signal arguments on to the coroutines
+// they call, including the pending element range of elementwise signals.
+// CHECK-LABEL: arc.coroutine.define @LargeSignalCaller
+// CHECK-SAME: ([[V:%[^:]+]]: !arc.state<!hw.array<1024xi8>>, [[NEXT:%[^:]+]]: !arc.state<!hw.array<1024xi8>>, [[MASK:%[^:]+]]: !arc.state<!hw.array<1024xi8>>, [[LOW:%[^:]+]]: !arc.state<i64>, [[HIGH:%[^:]+]]: !arc.state<i64>, [[TIME:%[^:]+]]: !arc.state<i64>, [[I:%.+]]: i10)
+// CHECK: arc.coroutine.call @LargeSignalCallee({{%.+}}, {{%.+}}, [[V]], [[NEXT]], [[MASK]], [[LOW]], [[HIGH]], [[TIME]], [[I]])
+arc.coroutine.define @LargeSignalCaller(%s: !llhd.ref<!hw.array<1024xi8>>, %i: i10) -> (i2, i64) {
+  %mask = hw.constant 0 : i2
+  %never = hw.constant -1 : i64
+  %state = arc.coroutine.undefined_state : !arc.coroutine_state<@LargeSignalCallee>
+  %pc = arc.coroutine.start_pc : !arc.coroutine_pc<@LargeSignalCallee>
+  %0, %1, %2:2 = arc.coroutine.call @LargeSignalCallee(%state, %pc, %s, %i) : (!arc.coroutine_state<@LargeSignalCallee>, !arc.coroutine_pc<@LargeSignalCallee>, !llhd.ref<!hw.array<1024xi8>>, i10) -> (!arc.coroutine_state<@LargeSignalCallee>, !arc.coroutine_pc<@LargeSignalCallee>, i2, i64)
+  arc.coroutine.halt %mask, %never : i2, i64
+}
+
+// CHECK-LABEL: arc.coroutine.define @LargeSignalCallee
+// CHECK-SAME: (%{{[^:]+}}: !arc.state<!hw.array<1024xi8>>, %{{[^:]+}}: !arc.state<!hw.array<1024xi8>>, %{{[^:]+}}: !arc.state<!hw.array<1024xi8>>, %{{[^:]+}}: !arc.state<i64>, %{{[^:]+}}: !arc.state<i64>, %{{[^:]+}}: !arc.state<i64>, %{{[^:]+}}: i10)
+arc.coroutine.define @LargeSignalCallee(%s: !llhd.ref<!hw.array<1024xi8>>, %i: i10) -> (i2, i64) {
+  %mask = hw.constant 0 : i2
+  %never = hw.constant -1 : i64
+  %c1_i8 = hw.constant 1 : i8
+  %e = llhd.sig.array_get %s[%i] : <!hw.array<1024xi8>>
+  llhd.assign %e, %c1_i8 : i8
+  arc.coroutine.halt %mask, %never : i2, i64
+}
+
+// CHECK-LABEL: arc.model @LargeSignalCallerInstance
+hw.module @LargeSignalCallerInstance(in %i: i10) {
+  %zero = hw.constant 0 : i8192
+  %init2 = hw.bitcast %zero : (i8192) -> !hw.array<1024xi8>
+  %s = llhd.sig %init2 : <!hw.array<1024xi8>>
+  arc.coroutine.instance @LargeSignalCaller(%s, %i) sensitive [false, true] : (!llhd.ref<!hw.array<1024xi8>>, i10) -> ()
+  hw.output
+}
