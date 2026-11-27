@@ -1024,3 +1024,45 @@ module {
     hw.instance "mid" @OrphanMid() -> ()
   }
 }
+
+// -----
+
+// Values used by the terminators of a process, such as branch conditions and
+// values passed to other blocks, must be kept alive. Removing the ports they
+// are derived from leaves dangling placeholder values behind.
+module {
+  // ELIMINATE-LABEL: hw.module private @ProcessControlFlow
+  // ELIMINATE-SAME:    in %a : !llhd.ref<i1>, in %b : !llhd.ref<i1>
+  // ELIMINATE-NOT:     unrealized_conversion_cast
+  // ELIMINATE:         llhd.prb %a
+  // ELIMINATE:         llhd.prb %b
+  hw.module private @ProcessControlFlow(in %a : !llhd.ref<i1>, in %b : !llhd.ref<i1>, in %clk : i1, out out : i1) {
+    %false = hw.constant false
+    %t = llhd.constant_time <0ns, 1d>
+    %s = llhd.sig %false : <i1>
+    %0:2 = llhd.process -> i1, i1 {
+      cf.br ^bb1(%false, %false : i1, i1)
+    ^bb1(%v: i1, %en: i1):
+      llhd.wait yield (%v, %en : i1, i1), (%clk : i1), ^bb2
+    ^bb2:
+      %pa = llhd.prb %a : i1
+      cf.cond_br %pa, ^bb3, ^bb1(%false, %false : i1, i1)
+    ^bb3:
+      %pb = llhd.prb %b : i1
+      cf.br ^bb1(%pb, %pa : i1, i1)
+    }
+    llhd.drv %s, %0#0 after %t if %0#1 : i1
+    %p = llhd.prb %s : i1
+    hw.output %p : i1
+  }
+
+  // ELIMINATE-LABEL: hw.module public @ProcessControlFlowTop
+  // ELIMINATE:         hw.instance "pcf" @ProcessControlFlow(a: %a: !llhd.ref<i1>, b: %b: !llhd.ref<i1>, clk: %clk: i1)
+  hw.module public @ProcessControlFlowTop(in %clk : i1, out out : i1) {
+    %false = hw.constant false
+    %a = llhd.sig %false : <i1>
+    %b = llhd.sig %false : <i1>
+    %0 = hw.instance "pcf" @ProcessControlFlow(a: %a : !llhd.ref<i1>, b: %b : !llhd.ref<i1>, clk: %clk : i1) -> (out: i1)
+    hw.output %0 : i1
+  }
+}

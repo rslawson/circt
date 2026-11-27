@@ -346,10 +346,17 @@ void HWIMDeadCodeElim::markBlockExecutable(Block *block) {
       markAlive(module);
   }
 
+  // Terminators of blocks nested within other operations, such as the
+  // branches of a process, pass values on to other blocks and the results of
+  // the parent operation. Values flowing through block arguments are not
+  // tracked, so conservatively keep the operands of these terminators alive.
+  bool isNestedBlock = !isa<HWModuleLike>(block->getParentOp());
+
   for (auto &op : *block) {
     if (auto instance = dyn_cast<HWInstanceLike>(op))
       markInstanceLike(instance);
-    else if (hasUnknownSideEffect(&op)) {
+    else if (hasUnknownSideEffect(&op) ||
+             (isNestedBlock && op.hasTrait<OpTrait::IsTerminator>())) {
       markUnknownSideEffectOp(&op);
       // Recursively mark any blocks contained within these operations as
       // executable.
