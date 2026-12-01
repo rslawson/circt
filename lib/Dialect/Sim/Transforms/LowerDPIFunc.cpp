@@ -56,6 +56,9 @@ namespace {
 
 struct LoweringState {
   DenseMap<StringAttr, func::FuncOp> dpiFuncDeclMapping;
+  /// The external function declarations created for DPI functions, by name.
+  /// Multiple DPI function declarations may import the same C function.
+  DenseMap<StringAttr, func::FuncOp> externFuncs;
   circt::Namespace nameSpace;
 };
 
@@ -123,15 +126,24 @@ LogicalResult LowerDPIFuncPass::lowerDPIFuncOp(sim::DPIFuncOp simFunc,
   }
 
   // If a referred function is not in the same module, create an external
-  // function declaration.
+  // function declaration, or reuse the one created for another DPI function
+  // importing the same C function.
+  auto externName =
+      builder.getStringAttr(simFunc.getVerilogName() ? *simFunc.getVerilogName()
+                                                     : simFunc.getSymName());
   if (!func) {
-    func = func::FuncOp::create(builder,
-                                simFunc.getVerilogName()
-                                    ? *simFunc.getVerilogName()
-                                    : simFunc.getSymName(),
-                                funcType);
+    func = loweringState.externFuncs.lookup(externName);
+    if (func && func.getFunctionType() != funcType)
+      return simFunc.emitOpError()
+             << "imports function `" << externName.getValue() << "` with type "
+             << funcType << ", which is also imported with type "
+             << func.getFunctionType();
+  }
+  if (!func) {
+    func = func::FuncOp::create(builder, externName, funcType);
     // External function needs to be private.
     func.setPrivate();
+    loweringState.externFuncs[externName] = func;
   }
 
   // Create a wrapper module that calls a DPI function.

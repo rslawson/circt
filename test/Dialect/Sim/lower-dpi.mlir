@@ -74,3 +74,13 @@ hw.module @already_lowered_call(in %clock : !seq.clock, in %in: i32, out o: i32)
   %0 = sim.func.dpi.call @already_lowered(%in) clock %clock : (i32) -> i32
   hw.output %0 : i32
 }
+
+// DPI functions importing the same C function share its declaration.
+// CHECK-LABEL: func.func private @shared_c_name(i64)
+// CHECK-NOT:   func.func private @shared_c_name
+// CHECK-LABEL: func.func @shared0_wrapper(
+// CHECK:         call @shared_c_name(
+// CHECK-LABEL: func.func @shared1_wrapper(
+// CHECK:         call @shared_c_name(
+sim.func.dpi @shared0(in %arg0: i64) attributes {verilogName = "shared_c_name"}
+sim.func.dpi @shared1(in %arg0: i64) attributes {verilogName = "shared_c_name"}
