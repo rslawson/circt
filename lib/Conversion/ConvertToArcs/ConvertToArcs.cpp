@@ -8,6 +8,7 @@
 
 #include "circt/Conversion/ConvertToArcs.h"
 #include "circt/Dialect/Arc/ArcOps.h"
+#include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Seq/SeqOps.h"
@@ -60,6 +61,126 @@ static LogicalResult convertInitialValue(seq::CompRegOp reg,
   return success();
 }
 
+/// Narrow an extract of a bitwise or arithmetic operation, a mux, a concat, or
+/// another extract, such that it only depends on the extracted bits of the
+/// operation's operands. For example, `extract(or(a, b))` becomes
+/// `or(extract(a), extract(b))`. Returns the narrowed value, or a null value if
+/// the extract cannot be narrowed.
+static Value narrowExtract(comb::ExtractOp op) {
+  auto *inputOp = op.getInput().getDefiningOp();
+  if (!inputOp)
+    return {};
+  auto loc = op.getLoc();
+  auto type = op.getType();
+  unsigned lowBit = op.getLowBit();
+  unsigned width = type.getIntOrFloatBitWidth();
+  OpBuilder builder(op);
+  auto extract = [&](Value value) -> Value {
+    return builder.createOrFold<comb::ExtractOp>(loc, type, value, lowBit);
+  };
+
+  // extract(extract(x)) -> extract(x)
+  if (auto innerExtract = dyn_cast<comb::ExtractOp>(inputOp))
+    return comb::ExtractOp::create(builder, loc, type, innerExtract.getInput(),
+                                   innerExtract.getLowBit() + lowBit);
+
+  // extract(concat(a, b, c)) -> concat(extract(a), b, extract(c))
+  if (auto concat = dyn_cast<comb::ConcatOp>(inputOp)) {
+    SmallVector<Value> parts;
+    unsigned offset = 0;
+    for (auto operand : llvm::reverse(concat.getInputs())) {
+      unsigned operandWidth = operand.getType().getIntOrFloatBitWidth();
+      unsigned begin = std::max(offset, lowBit);
+      unsigned end = std::min(offset + operandWidth, lowBit + width);
+      if (begin < end)
+        parts.push_back(builder.createOrFold<comb::ExtractOp>(
+            loc, builder.getIntegerType(end - begin), operand, begin - offset));
+      offset += operandWidth;
+    }
+    std::reverse(parts.begin(), parts.end());
+    return builder.createOrFold<comb::ConcatOp>(loc, parts);
+  }
+
+  // extract(mux(c, a, b)) -> mux(c, extract(a), extract(b))
+  if (auto mux = dyn_cast<comb::MuxOp>(inputOp))
+    return comb::MuxOp::create(builder, loc, mux.getCond(),
+                               extract(mux.getTrueValue()),
+                               extract(mux.getFalseValue()), mux.getTwoState());
+
+  // Each bit of a bitwise operation, and the low bits of an addition,
+  // subtraction, or multiplication only depend on the same or lower bits of
+  // the operands.
+  if (isa<comb::AndOp, comb::OrOp, comb::XorOp>(inputOp) ||
+      (lowBit == 0 && isa<comb::AddOp, comb::SubOp, comb::MulOp>(inputOp))) {
+    SmallVector<Value> operands;
+    for (auto operand : inputOp->getOperands())
+      operands.push_back(lowBit == 0 ? builder.createOrFold<comb::ExtractOp>(
+                                           loc, type, operand, 0)
+                                     : extract(operand));
+    OperationState state(loc, inputOp->getName(), operands, {type},
+                         inputOp->getAttrs());
+    return builder.create(state)->getResult(0);
+  }
+
+  return {};
+}
+
+/// Extract a field of a struct, looking through struct creations and
+/// injections.
+static Value extractField(OpBuilder &builder, Location loc, Value value,
+                          StringAttr fieldName, unsigned fieldIndex) {
+  while (true) {
+    if (auto create = value.getDefiningOp<hw::StructCreateOp>())
+      return create.getInput()[fieldIndex];
+    auto inject = value.getDefiningOp<hw::StructInjectOp>();
+    if (!inject)
+      break;
+    if (inject.getFieldIndex() == fieldIndex)
+      return inject.getNewValue();
+    value = inject.getInput();
+  }
+  return builder.createOrFold<hw::StructExtractOp>(loc, value, fieldName);
+}
+
+/// Narrow an extract of a struct field or a constant array element, such that
+/// it only depends on that field or element of the operation's operands. For
+/// example, `struct_extract(mux(c, a, b))` becomes
+/// `mux(c, struct_extract(a), struct_extract(b))`. Returns the narrowed value,
+/// or a null value if the extract cannot be narrowed.
+static Value narrowAggregateExtract(Operation *op) {
+  OpBuilder builder(op);
+  auto loc = op->getLoc();
+
+  std::function<Value(Value)> extract;
+  if (auto extractOp = dyn_cast<hw::StructExtractOp>(op)) {
+    auto fieldName = extractOp.getFieldNameAttr();
+    auto fieldIndex = extractOp.getFieldIndex();
+    extract = [&, fieldName, fieldIndex](Value value) {
+      return extractField(builder, loc, value, fieldName, fieldIndex);
+    };
+  } else if (auto getOp = dyn_cast<hw::ArrayGetOp>(op)) {
+    if (!getOp.getIndex().getDefiningOp<hw::ConstantOp>())
+      return {};
+    auto index = getOp.getIndex();
+    extract = [&, index](Value value) {
+      return builder.createOrFold<hw::ArrayGetOp>(loc, value, index);
+    };
+  } else {
+    return {};
+  }
+
+  auto input = op->getOperand(0);
+  if (auto mux = input.getDefiningOp<comb::MuxOp>())
+    return builder.createOrFold<comb::MuxOp>(
+        loc, mux.getCond(), extract(mux.getTrueValue()),
+        extract(mux.getFalseValue()), mux.getTwoState());
+  if (input.getDefiningOp<hw::StructCreateOp>() ||
+      input.getDefiningOp<hw::StructInjectOp>() ||
+      input.getDefiningOp<hw::ArrayCreateOp>())
+    return extract(input);
+  return {};
+}
+
 //===----------------------------------------------------------------------===//
 // Conversion
 //===----------------------------------------------------------------------===//
@@ -69,6 +190,7 @@ struct Converter {
   LogicalResult run(ModuleOp module);
   LogicalResult runOnModule(HWModuleOp module);
   LogicalResult analyzeFanIn();
+  bool narrowLoop();
   void extractArcs(HWModuleOp module);
   LogicalResult absorbRegs(HWModuleOp module);
 
@@ -88,6 +210,10 @@ struct Converter {
 
   /// The sets of operations that contribute to the same arc-breaking ops.
   MapVector<APInt, DenseSet<Operation *>> faninMaskGroups;
+
+  /// The operations on a combinational loop found by `analyzeFanIn`, ordered
+  /// from users to the operations defining their operands.
+  SmallVector<Operation *> loop;
 
   /// The arc uses generated by `extractArcs`.
   SmallVector<mlir::CallOpInterface> arcUses;
@@ -130,8 +256,22 @@ LogicalResult Converter::runOnModule(HWModuleOp module) {
   // For each operation, figure out the set of breaker ops it contributes to,
   // in the form of a bit mask. Then group operations together that contribute
   // to the same set of breaker ops.
-  if (failed(analyzeFanIn()))
-    return failure();
+  //
+  // A loop may only exist at the level of entire values, while no bit of a
+  // value depends on itself; for example, if the bits of a concatenation are
+  // extracted and fed back into different bits of it. Such loops commonly
+  // appear when flattening modules. Narrow the extracts on such loops to the
+  // bits they actually use, until no loop is left or the remaining loop cannot
+  // be narrowed further. Limit the number of attempts, in case narrowing does
+  // not converge.
+  for (unsigned attempt = 0; failed(analyzeFanIn()); ++attempt) {
+    if (attempt == 1000 || !narrowLoop()) {
+      auto diag = loop.front()->emitError("combinational loop detected");
+      for (auto *op : llvm::drop_begin(loop))
+        diag.attachNote(op->getLoc()) << "through " << op->getName() << " here";
+      return failure();
+    }
+  }
 
   // Extract the fanin mask groups into separate combinational arcs and
   // combine them with the registers in the design.
@@ -186,7 +326,15 @@ LogicalResult Converter::analyzeFanIn() {
         finished.contains(definingOp))
       continue;
     if (!seen.insert(definingOp).second) {
-      definingOp->emitError("combinational loop detected");
+      // The operations on the loop are the ones on the worklist from the
+      // defining op onwards, since an op is only on the worklist while its
+      // operands are being visited.
+      loop.clear();
+      auto *it = llvm::find_if(worklist, [&](auto &entry) {
+        return std::get<0>(entry) == definingOp;
+      });
+      for (; it != worklist.end(); ++it)
+        loop.push_back(std::get<0>(*it));
       return failure();
     }
     addToWorklist(definingOp);
@@ -221,6 +369,41 @@ LogicalResult Converter::analyzeFanIn() {
                           << " fanin mask groups\n");
 
   return success();
+}
+
+/// Narrow the extract ops on the loop found by `analyzeFanIn` to the bits,
+/// fields, or elements of their input they actually use. Returns false if none
+/// of them can be narrowed.
+bool Converter::narrowLoop() {
+  SmallVector<Operation *> extractOps;
+  for (auto *op : loop)
+    if (isa<comb::ExtractOp, hw::StructExtractOp, hw::ArrayGetOp>(op))
+      extractOps.push_back(op);
+
+  bool changed = false;
+  SmallSetVector<Operation *, 8> inputOps;
+  for (auto *extractOp : extractOps) {
+    Value narrowed;
+    if (auto combExtractOp = dyn_cast<comb::ExtractOp>(extractOp))
+      narrowed = narrowExtract(combExtractOp);
+    else
+      narrowed = narrowAggregateExtract(extractOp);
+    if (!narrowed)
+      continue;
+    LLVM_DEBUG(llvm::dbgs() << "- Narrowing " << *extractOp << " on loop\n");
+    if (auto *inputOp = extractOp->getOperand(0).getDefiningOp())
+      inputOps.insert(inputOp);
+    inputOps.remove(extractOp);
+    extractOp->getResult(0).replaceAllUsesWith(narrowed);
+    extractOp->erase();
+    changed = true;
+  }
+
+  // Remove the inputs of the narrowed extracts that are no longer used.
+  for (auto *inputOp : inputOps)
+    if (isOpTriviallyDead(inputOp))
+      inputOp->erase();
+  return changed;
 }
 
 void Converter::extractArcs(HWModuleOp module) {
