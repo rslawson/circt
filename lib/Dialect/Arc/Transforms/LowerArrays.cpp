@@ -536,6 +536,31 @@ struct ConvertTrivially : public OpConversionPattern<Op> {
 
 using ConvertAllocState = ConvertTrivially<arc::AllocStateOp>;
 using ConvertSVWriteMem = ConvertTrivially<sim::SVWriteMemOp>;
+using ConvertOutput = ConvertTrivially<arc::OutputOp>;
+
+/// Convert the inputs, results, and body of an `arc.execute`, such as those
+/// created for combinational processes with side effects.
+struct ConvertExecute : public OpConversionPattern<ExecuteOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ExecuteOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    SmallVector<Type> resultTypes;
+    if (failed(
+            getTypeConverter()->convertTypes(op.getResultTypes(), resultTypes)))
+      return failure();
+    auto newOp = ExecuteOp::create(rewriter, op.getLoc(), resultTypes,
+                                   adaptor.getInputs());
+    rewriter.inlineRegionBefore(op.getBody(), newOp.getBody(),
+                                newOp.getBody().end());
+    if (failed(
+            rewriter.convertRegionTypes(&newOp.getBody(), *getTypeConverter())))
+      return failure();
+    rewriter.replaceOp(op, newOp.getResults());
+    return success();
+  }
+};
 
 /// Get the element type of a state holding an array, after conversion.
 static Type getStateElementType(Value state) {
@@ -695,14 +720,14 @@ void LowerArraysPass::runOnOperation() {
   readStateElements(getOperation());
   DenseSet<Operation *> inPlaceOps;
   findInPlaceReadMems(getOperation(), inPlaceOps);
-  patterns
-      .add<ConvertFunc, ConvertReturn, ConvertCall, ConvertAggregateConstant,
-           ConvertArrayGet, ConvertArrayInject, ConvertArraySlice,
-           ConvertArrayConcat, ConvertArrayCreate, ConvertStorageGet,
-           ConvertMux, ConvertAllocState, ConvertStateReadElement,
-           ConvertStateWriteElement, ConvertSVWriteMem, ConvertRootInput,
-           ConvertRootOutput, ConvertUnrealizedConversionCast>(converter,
-                                                               &getContext());
+  patterns.add<
+      ConvertFunc, ConvertReturn, ConvertCall, ConvertAggregateConstant,
+      ConvertArrayGet, ConvertArrayInject, ConvertArraySlice,
+      ConvertArrayConcat, ConvertArrayCreate, ConvertStorageGet, ConvertMux,
+      ConvertAllocState, ConvertStateReadElement, ConvertStateWriteElement,
+      ConvertSVWriteMem, ConvertExecute, ConvertOutput, ConvertRootInput,
+      ConvertRootOutput, ConvertUnrealizedConversionCast>(converter,
+                                                          &getContext());
   patterns.add<ConvertSVReadMem, ConvertStateRead, ConvertStateWrite>(
       converter, &getContext(), inPlaceOps);
 

@@ -289,3 +289,18 @@ func.func @NestedStateElements(%state: !arc.state<!hw.array<2xarray<3xi8>>>, %id
   arc.state_write_element %state[%idx] = %2 : <!hw.array<2xarray<3xi8>>>, i1, !hw.array<3xi8>
   return %1 : i8
 }
+
+// The inputs, results, and body of `arc.execute` are converted.
+// CHECK-LABEL: func.func @Execute
+// CHECK: arc.execute (%arg1, %arg2 : !arc.arrayref<2xi8>, i8) -> (!arc.arrayref<2xi8>) {
+// CHECK: ^bb0({{%.+}}: !arc.arrayref<2xi8>, {{%.+}}: i8):
+// CHECK:   arc.output {{%.+}} : !arc.arrayref<2xi8>
+func.func @Execute(%a: !hw.array<2xi8>, %v: i8) -> !hw.array<2xi8> {
+  %0 = arc.execute (%a, %v : !hw.array<2xi8>, i8) -> (!hw.array<2xi8>) {
+  ^bb0(%arg0: !hw.array<2xi8>, %w: i8):
+    %c0 = hw.constant 0 : i1
+    %1 = hw.array_inject %arg0[%c0], %w : !hw.array<2xi8>, i1
+    arc.output %1 : !hw.array<2xi8>
+  }
+  return %0 : !hw.array<2xi8>
+}
