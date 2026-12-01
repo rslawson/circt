@@ -3650,6 +3650,22 @@ struct PlusArgsValueBIOpConversion
     auto resultType = typeConverter->convertType(op.getResult().getType());
     if (!resultType)
       return rewriter.notifyMatchFailure(op, "unsupported result type");
+
+    // Values of packed aggregate types, such as packed arrays, are parsed as
+    // an integer of the same width.
+    if (!isa<IntegerType, sim::DynamicStringType>(resultType)) {
+      auto width = hw::getBitWidth(resultType);
+      if (width <= 0)
+        return rewriter.notifyMatchFailure(op, "unsupported result type");
+      auto valueOp = sim::PlusArgsValueOp::create(
+          rewriter, op.getLoc(), rewriter.getI1Type(),
+          rewriter.getIntegerType(width), op.getFormatStringAttr());
+      Value value = hw::BitcastOp::create(rewriter, op.getLoc(), resultType,
+                                          valueOp.getResult());
+      rewriter.replaceOp(op, {valueOp.getFound(), value});
+      return success();
+    }
+
     rewriter.replaceOpWithNewOp<sim::PlusArgsValueOp>(
         op, rewriter.getI1Type(), resultType, op.getFormatStringAttr());
     return success();

@@ -2539,6 +2539,16 @@ func.func @PlusArgs() {
   return
 }
 
+// Values of packed aggregate types are parsed as an integer of the same width.
+// CHECK-LABEL: func.func @PlusArgsPackedArray
+func.func @PlusArgsPackedArray() -> !moore.array<8 x i8> {
+  // CHECK: %{{.+}}, [[VALUE:%.+]] = sim.plusargs.value "BAR=%d" : i64
+  // CHECK: [[CAST:%.+]] = hw.bitcast [[VALUE]] : (i64) -> !hw.array<8xi8>
+  // CHECK: return [[CAST]]
+  %found, %result = moore.builtin.plusargs_value "BAR=%d" : i1, !moore.array<8 x i8>
+  return %result : !moore.array<8 x i8>
+}
+
 // CHECK-LABEL: hw.module @MooreTypedArithSelect
 moore.module @MooreTypedArithSelect(in %s: i1, in %a: !moore.i8, in %b: !moore.i8, out o: !moore.i8) {
   // CHECK-NOT: !moore.i8
