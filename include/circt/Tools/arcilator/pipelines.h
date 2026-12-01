@@ -95,6 +95,12 @@ struct ArcOptimizationOptions
   Option<bool> shouldMakeLUTs{
       *this, "lookup-tables",
       llvm::cl::desc("Optimize arcs into lookup tables"), llvm::cl::init(true)};
+
+  Option<bool> breakCombLoops{
+      *this, "break-comb-loops",
+      llvm::cl::desc("Break loops that remain after splitting arcs through "
+                     "signals updated in delta cycles"),
+      llvm::cl::init(false)};
 };
 void populateArcOptimizationPipeline(
     mlir::OpPassManager &pm, const ArcOptimizationOptions &options = {});

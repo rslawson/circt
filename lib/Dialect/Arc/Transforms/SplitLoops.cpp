@@ -9,6 +9,8 @@
 #include "circt/Dialect/Arc/ArcOps.h"
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Comb/CombOps.h"
+#include "circt/Dialect/HW/HWOps.h"
+#include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Sim/SimOps.h"
 #include "circt/Support/Namespace.h"
 #include "mlir/IR/IRMapping.h"
@@ -187,6 +189,7 @@ Split &Splitter::getSplit(const APInt &color) {
 
 namespace {
 struct SplitLoopsPass : public arc::impl::SplitLoopsBase<SplitLoopsPass> {
+  using SplitLoopsBase::SplitLoopsBase;
   void runOnOperation() override;
   LogicalResult splitArcs();
   void splitArc(Namespace &arcNamespace, DefineOp defOp,
@@ -197,6 +200,10 @@ struct SplitLoopsPass : public arc::impl::SplitLoopsBase<SplitLoopsPass> {
   bool refineArc(DefineOp defOp, ArrayRef<CallOp> calls);
   void simplifyCallSites();
   LogicalResult ensureNoLoops(bool emitDiagnostics = true);
+  bool breakLoop(ArrayRef<Value> loop);
+
+  /// The values on the loop found by the last failed `ensureNoLoops`.
+  SmallVector<Value> loop;
 
   DenseSet<mlir::CallOpInterface> allArcUses;
   /// The extractions and concatenations created at call sites by `refineArc`.
@@ -236,7 +243,20 @@ void SplitLoopsPass::runOnOperation() {
       return signalPassFailure();
   }
 
-  // Ensure that there are no loops through arcs remaining.
+  // Ensure that there are no loops through arcs remaining. Loops can also pass
+  // through operations other than arcs, such as `arc.execute`, which
+  // ConvertToArcs does not look through. If requested, break them through a
+  // signal. Limit the number of attempts, in case breaking does not converge.
+  if (breakLoops) {
+    // Check the loops through all arcs, not only the ones that were split.
+    getOperation().walk([&](CallOp callOp) { allArcUses.insert(callOp); });
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+      if (succeeded(ensureNoLoops(/*emitDiagnostics=*/false)))
+        return;
+      if (!breakLoop(loop))
+        break;
+    }
+  }
   if (failed(ensureNoLoops()))
     return signalPassFailure();
 }
@@ -679,6 +699,48 @@ void SplitLoopsPass::simplifyCallSites() {
   (void)applyOpPatternsGreedily(ops.getArrayRef(), std::move(patterns), config);
 }
 
+/// Break a loop through a signal. One value on the loop is driven onto the
+/// signal with a delta delay, and its users read the signal instead. A change
+/// of the value thus re-evaluates the model in a delta cycle, which iterates
+/// the loop until it settles, as in an event-driven simulator. Returns false if
+/// the loop cannot be broken.
+bool SplitLoopsPass::breakLoop(ArrayRef<Value> loop) {
+  // Break the loop at the narrowest value on it.
+  Value value;
+  int64_t valueWidth = 0;
+  for (auto candidate : loop) {
+    auto width = hw::getBitWidth(candidate.getType());
+    if (width <= 0 || !candidate.getDefiningOp())
+      continue;
+    if (!value || width < valueWidth) {
+      value = candidate;
+      valueWidth = width;
+    }
+  }
+  if (!value)
+    return false;
+
+  auto *defOp = value.getDefiningOp();
+  auto loc = defOp->getLoc();
+  LLVM_DEBUG(llvm::dbgs() << "Breaking loop at " << value << "\n");
+  mlir::emitWarning(loc) << "combinational loop broken through a signal "
+                            "updated in delta cycles";
+
+  OpBuilder builder(defOp);
+  builder.setInsertionPointAfter(defOp);
+  auto type = value.getType();
+  Value init = hw::ConstantOp::create(builder, loc, APInt::getZero(valueWidth));
+  if (init.getType() != type)
+    init = hw::BitcastOp::create(builder, loc, type, init);
+  auto signal = llhd::SignalOp::create(builder, loc, llhd::RefType::get(type),
+                                       StringAttr{}, init);
+  auto probe = llhd::ProbeOp::create(builder, loc, signal);
+  value.replaceAllUsesWith(probe.getResult());
+  auto delay = llhd::ConstantTimeOp::create(builder, loc, 0, "ns", 1);
+  llhd::DriveOp::create(builder, loc, signal, value, delay, Value{});
+  return true;
+}
+
 /// Check that there are no more zero-latency loops through arcs.
 LogicalResult SplitLoopsPass::ensureNoLoops(bool emitDiagnostics) {
   SmallVector<std::pair<Operation *, unsigned>, 0> worklist;
@@ -714,6 +776,14 @@ LogicalResult SplitLoopsPass::ensureNoLoops(bool emitDiagnostics) {
       if (isa<CoroutineInstanceOp>(def))
         continue;
       if (!seen.insert(def).second) {
+        // The values on the loop are the operands currently visited by the
+        // operations on the worklist from `def` onwards.
+        loop.clear();
+        for (auto [op, idx] : llvm::reverse(worklist)) {
+          loop.push_back(op->getOperand(idx - 1));
+          if (op == def)
+            break;
+        }
         if (!emitDiagnostics)
           return failure();
         auto d = def->emitError(

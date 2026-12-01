@@ -577,6 +577,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm, bool hasDumpVars) {
   optimizationOpt.shouldDetectEnables = shouldDetectEnables;
   optimizationOpt.shouldDetectResets = shouldDetectResets;
   optimizationOpt.shouldMakeLUTs = shouldMakeLUTs;
+  optimizationOpt.breakCombLoops = breakCombLoops;
   populateArcOptimizationPipeline(pm, optimizationOpt);
 
   // Lower stateful arcs into explicit state reads and writes.

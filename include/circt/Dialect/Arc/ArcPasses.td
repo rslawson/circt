@@ -464,7 +464,12 @@ def SplitFuncs : Pass<"arc-split-funcs", "mlir::ModuleOp"> {
 
 def SplitLoops : Pass<"arc-split-loops", "mlir::ModuleOp"> {
   let summary = "Split arcs to break zero latency loops";
-  let dependentDialects = ["arc::ArcDialect"];
+  let dependentDialects = ["arc::ArcDialect", "llhd::LLHDDialect"];
+  let options = [
+    Option<"breakLoops", "break-loops", "bool", "false",
+           "Break loops that remain after splitting through signals updated "
+           "in delta cycles, rather than reporting an error">,
+  ];
   let statistics = [
     Statistic<"numArcsCreated", "created", "Arcs created during the splitting">,
     Statistic<"numArcsRemoved", "removed", "Arcs removed during the splitting">,
