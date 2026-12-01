@@ -184,6 +184,13 @@ ARC_IR_EXPORT void arcRuntimeIR_writeMem(const char *fileName, uint8_t *memory,
                                          int64_t startAddress,
                                          int64_t finishAddress);
 
+/// Return a random number between `minVal` and `maxVal`, inclusive, following
+/// the `$urandom_range` system function, whose bounds may be in any order.
+/// If `seed` is not null, the random number is derived from and updates the
+/// seed. Calls of this function are emitted by MooreToCore.
+ARC_IR_EXPORT uint32_t __circt_urandom_range(uint32_t maxVal, uint32_t minVal,
+                                             uint32_t *seed);
+
 /// Execute a command in the shell, following the `$system` system function.
 /// Returns the command's exit status, or whether a shell is available if the
 /// command is empty.

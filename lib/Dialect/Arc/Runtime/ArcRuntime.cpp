@@ -675,6 +675,26 @@ void arcRuntimeIR_fclose(int32_t descriptor) {
     slot->reset();
 }
 
+/// Advance a 32-bit xorshift random number generator.
+static uint32_t xorshift32(uint32_t &state) {
+  if (state == 0)
+    state = 0x2545f491;
+  state ^= state << 13;
+  state ^= state >> 17;
+  state ^= state << 5;
+  return state;
+}
+
+uint32_t __circt_urandom_range(uint32_t maxVal, uint32_t minVal,
+                               uint32_t *seed) {
+  static uint32_t globalState = 0x12345678;
+  if (maxVal < minVal)
+    std::swap(maxVal, minVal);
+  uint32_t value = xorshift32(seed ? *seed : globalState);
+  uint64_t range = uint64_t(maxVal) - minVal + 1;
+  return minVal + uint32_t(value % range);
+}
+
 int32_t arcRuntimeIR_system(const char *command) {
   // Flush the simulation's output first, such that it appears before the
   // command's output.
@@ -776,6 +796,7 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_fclose,
                                              &arcRuntimeIR_fread,
                                              &arcRuntimeIR_system,
+                                             &__circt_urandom_range,
                                              &arcRuntimeIR_writeMem,
                                              &arcRuntimeIR_getFileStream,
                                              &arcRuntimeIR_flushStream,
