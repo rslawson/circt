@@ -199,6 +199,13 @@ struct ModuleLowering {
   DenseSet<Operation *> &loweredCoroutines;
   /// Whether the module contains any coroutine instances.
   bool hasCoroutines = false;
+  /// The instances of each coroutine in this module, and the coroutines that
+  /// are also used outside of instances in this module. Collected on first use
+  /// by `getLocalCoroutineInstances`.
+  DenseMap<StringAttr, SmallVector<CoroutineInstanceOp>>
+      localCoroutineInstances;
+  DenseSet<StringAttr> nonLocalCoroutines;
+  bool coroutineUsesCollected = false;
   /// A builder that inserts ops at the beginning of the model's evaluation.
   /// Used to snapshot the values of signals and coroutine results.
   OpBuilder snapshotBuilder;
@@ -258,6 +265,8 @@ struct ModuleLowering {
   }
   LogicalResult lowerPendingSignalUpdates();
   LogicalResult lowerCoroutineSignals(CoroutineDefineOp defineOp);
+  ArrayRef<CoroutineInstanceOp>
+  getLocalCoroutineInstances(CoroutineDefineOp defineOp, bool &onlyLocal);
   LogicalResult
   lowerCoroutineSignalArgs(CoroutineDefineOp defineOp,
                            SmallVectorImpl<CoroutineDefineOp> &callees);
@@ -1114,6 +1123,35 @@ ModuleLowering::lowerCoroutineSignals(CoroutineDefineOp defineOp) {
   return success();
 }
 
+/// Get the instances of a coroutine in this module. Sets `onlyLocal` to whether
+/// the coroutine is only used by these instances. The uses of all coroutines
+/// are collected in one walk on first use, since looking up the uses of each
+/// coroutine individually walks the entire IR for every coroutine.
+ArrayRef<CoroutineInstanceOp>
+ModuleLowering::getLocalCoroutineInstances(CoroutineDefineOp defineOp,
+                                           bool &onlyLocal) {
+  if (!coroutineUsesCollected) {
+    coroutineUsesCollected = true;
+    moduleOp->getParentOp()->walk([&](Operation *op) {
+      if (auto instanceOp = dyn_cast<CoroutineInstanceOp>(op)) {
+        auto name = instanceOp.getCalleeAttr().getAttr();
+        if (instanceOp->getParentOp() == moduleOp)
+          localCoroutineInstances[name].push_back(instanceOp);
+        else
+          nonLocalCoroutines.insert(name);
+      } else if (auto callOp = dyn_cast<CoroutineCallOp>(op)) {
+        nonLocalCoroutines.insert(callOp.getCalleeAttr().getAttr());
+      }
+    });
+  }
+  auto name = defineOp.getSymNameAttr();
+  onlyLocal = !nonLocalCoroutines.contains(name);
+  auto it = localCoroutineInstances.find(name);
+  if (it == localCoroutineInstances.end())
+    return {};
+  return it->second;
+}
+
 /// Lower the signal arguments of a single coroutine. See
 /// `lowerCoroutineSignals`. Adds the coroutines called with signal arguments to
 /// `callees`, which must be lowered as well.
@@ -1153,15 +1191,12 @@ LogicalResult ModuleLowering::lowerCoroutineSignalArgs(
   // time step, if the coroutine is only used by instances in this module. Their
   // drives do not request another evaluation of the model.
   SmallVector<bool> quietArgs(argTypes.size(), false);
-  if (auto uses = SymbolTable::getSymbolUses(defineOp, moduleOp->getParentOp());
-      uses && llvm::all_of(*uses, [&](auto use) {
-        return isa<CoroutineInstanceOp>(use.getUser()) &&
-               use.getUser()->getParentOp() == moduleOp;
-      })) {
+  bool onlyLocal;
+  auto instanceOps = getLocalCoroutineInstances(defineOp, onlyLocal);
+  if (onlyLocal) {
     for (auto [index, type] : llvm::enumerate(argTypes))
       quietArgs[index] = isa<llhd::RefType>(type);
-    for (auto use : *uses) {
-      auto instanceOp = cast<CoroutineInstanceOp>(use.getUser());
+    for (auto instanceOp : instanceOps) {
       for (auto [index, arg] : llvm::enumerate(instanceOp.getArgs())) {
         if (index >= quietArgs.size() || !quietArgs[index])
           continue;
