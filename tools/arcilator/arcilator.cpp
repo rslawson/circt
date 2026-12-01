@@ -642,6 +642,23 @@ static LogicalResult processBuffer(
   if (shouldAddDataLayoutAttribute && failed(addDataLayoutAttribute(*module)))
     return failure();
 
+  // Functions and tasks exported through DPI are not supported, since they
+  // could only be called by DPI functions while the model is evaluated.
+  // Remove the ones that are not called from the design, which commonly
+  // provide access to memories for C testbenches and cannot be lowered.
+  {
+    SymbolTable symbolTable(*module);
+    for (auto &op : llvm::make_early_inc_range(*module->getBody())) {
+      if (!op.hasAttr("circt.dpi.export"))
+        continue;
+      auto symbol = dyn_cast<SymbolOpInterface>(op);
+      if (!symbol || !SymbolTable::symbolKnownUseEmpty(symbol, *module))
+        continue;
+      op.emitWarning() << "ignoring function exported through DPI";
+      symbolTable.erase(&op);
+    }
+  }
+
   // Lower HwModule to Arc model.
   PassManager pmArc(&context);
   pmArc.enableVerifier(verifyPasses);
