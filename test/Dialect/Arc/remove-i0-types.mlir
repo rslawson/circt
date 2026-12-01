@@ -283,3 +283,13 @@ func.func @ConcatSingleElementArray(%a: !hw.array<1xi8>, %b: !hw.array<2xi8>) ->
   %0 = hw.array_concat %a, %b : !hw.array<1xi8>, !hw.array<2xi8>
   return %0 : !hw.array<3xi8>
 }
+
+// Concatenations drop their i0 operands.
+// CHECK-LABEL: func.func @Concat(%arg0: i1, %arg1: i2) -> (i1, i3)
+func.func @Concat(%a: i1, %z: i0, %b: i2) -> (i1, i3) {
+  // CHECK-NEXT: [[CAT:%.+]] = comb.concat %arg0, %arg1 : i1, i2
+  // CHECK-NEXT: return %arg0, [[CAT]]
+  %0 = comb.concat %a, %z : i1, i0
+  %1 = comb.concat %a, %z, %b : i1, i0, i2
+  return %0, %1 : i1, i3
+}

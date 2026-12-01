@@ -200,6 +200,26 @@ struct ConvertArrayConcat : public OpConversionPattern<hw::ArrayConcatOp> {
   }
 };
 
+// Concatenations drop their i0 operands.
+struct ConvertConcat : public OpConversionPattern<comb::ConcatOp> {
+  using OpConversionPattern<comb::ConcatOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(comb::ConcatOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto operands = flatten(adaptor.getOperands());
+    if (operands.empty()) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    if (operands.size() == 1) {
+      rewriter.replaceOp(op, operands[0]);
+      return success();
+    }
+    rewriter.replaceOpWithNewOp<comb::ConcatOp>(op, operands);
+    return success();
+  }
+};
+
 // Comparisons of i0 values are constant, since all i0 values are equal.
 struct ConvertICmp : public OpConversionPattern<comb::ICmpOp> {
   using OpConversionPattern<comb::ICmpOp>::OpConversionPattern;
@@ -463,13 +483,13 @@ void RemoveI0TypesPass::runOnOperation() {
            });
   });
 
-  patterns
-      .add<ConvertFuncOp, LegalizeGeneric<func::ReturnOp>,
-           LegalizeGeneric<func::CallOp>, LegalizeGeneric<hw::StructCreateOp>,
-           ConvertArrayGet, ConvertArrayCreate, ConvertArrayInject,
-           ConvertBranch, ConvertCondBranch, ConvertSwitch, ConvertICmp,
-           ConvertArrayConcat, ConvertGeneric, ConvertAggregateConstant>(
-          converter, &getContext());
+  patterns.add<
+      ConvertFuncOp, LegalizeGeneric<func::ReturnOp>,
+      LegalizeGeneric<func::CallOp>, LegalizeGeneric<hw::StructCreateOp>,
+      ConvertArrayGet, ConvertArrayCreate, ConvertArrayInject, ConvertBranch,
+      ConvertCondBranch, ConvertSwitch, ConvertICmp, ConvertArrayConcat,
+      ConvertConcat, ConvertGeneric, ConvertAggregateConstant>(converter,
+                                                               &getContext());
   ConversionConfig config;
   config.allowPatternRollback = false;
   if (failed(applyFullConversion(getOperation(), target, std::move(patterns),
