@@ -5541,3 +5541,18 @@ module ModuleWithAttrs();
   (* keep_hierarchy *)
   Dummy arr [1:0] ();
 endmodule
+
+// Unpacked arrays of equivalent packed types are converted element by element.
+typedef struct packed { logic [3:0] a; logic [2:0] b; } UnpackedConvStruct;
+// CHECK-LABEL: moore.module @UnpackedArrayElementConversion(
+module UnpackedArrayElementConversion(input UnpackedConvStruct x [2],
+                                      output logic [6:0] y [2]);
+  // CHECK: [[X:%.+]] = moore.read %x_0
+  // CHECK: [[X1:%.+]] = moore.extract [[X]] from 1 : uarray<2 x struct<{a: l4, b: l3}>> -> struct<{a: l4, b: l3}>
+  // CHECK: [[Y1:%.+]] = moore.packed_to_sbv [[X1]] : struct<{a: l4, b: l3}>
+  // CHECK: [[X0:%.+]] = moore.extract [[X]] from 0 : uarray<2 x struct<{a: l4, b: l3}>> -> struct<{a: l4, b: l3}>
+  // CHECK: [[Y0:%.+]] = moore.packed_to_sbv [[X0]] : struct<{a: l4, b: l3}>
+  // CHECK: [[Y:%.+]] = moore.array_create [[Y1]], [[Y0]] : !moore.l7, !moore.l7 -> uarray<2 x l7>
+  // CHECK: moore.assign %y, [[Y]]
+  assign y = x;
+endmodule

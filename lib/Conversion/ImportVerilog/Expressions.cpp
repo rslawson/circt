@@ -3251,6 +3251,29 @@ Value Context::materializeConversion(Type type, Value value, bool isSigned,
                                                                    value);
     }
   }
+  // Convert between unpacked arrays of the same size whose elements are
+  // equivalent but not identical, such as packed structs and bit vectors of the
+  // same width, element by element.
+  if (auto dstUArray = dyn_cast<moore::UnpackedArrayType>(type)) {
+    auto srcUArray = dyn_cast<moore::UnpackedArrayType>(value.getType());
+    if (srcUArray && srcUArray.getSize() == dstUArray.getSize() &&
+        srcUArray.getSize() <= 1024 &&
+        isa<moore::PackedType>(srcUArray.getElementType()) &&
+        isa<moore::PackedType>(dstUArray.getElementType())) {
+      SmallVector<Value> elements;
+      for (unsigned i = srcUArray.getSize(); i-- > 0;) {
+        auto element = moore::ExtractOp::create(
+            builder, loc, srcUArray.getElementType(), value, i);
+        auto converted = materializeConversion(
+            dstUArray.getElementType(), element, isSigned, loc, fallible);
+        if (!converted)
+          return {};
+        elements.push_back(converted);
+      }
+      return moore::ArrayCreateOp::create(builder, loc, type, elements);
+    }
+  }
+
   // Convert from fixed-size unpacked array to open unpacked array
   auto srcUArray = dyn_cast<moore::UnpackedArrayType>(value.getType());
   auto dstOpenUArray = dyn_cast<moore::OpenUnpackedArrayType>(type);
