@@ -97,6 +97,24 @@ hw.module @icmpEqCanonicalizer(in %arg0: i1, in %arg1: i1, in %arg2: i1, in %arg
   hw.output %1, %3, %5, %7 : i1, i1, i1, i1
 }
 
+// Comparisons of concatenations wider than 64 bits.
+// CHECK-LABEL: hw.module @icmpWideCanonicalizer
+hw.module @icmpWideCanonicalizer(in %arg0: i40, in %arg1: i40, out out0: i1, out out1: i1) {
+  // CHECK-DAG: [[AND:%.+]] = comb.and bin %arg0, %arg1 : i40
+  // CHECK-DAG: [[ONES:%.+]] = hw.constant -1 : i40
+  // CHECK-DAG: [[EQ:%.+]] = comb.icmp bin eq [[AND]], [[ONES]] : i40
+  %c-1_i80 = hw.constant -1 : i80
+  %0 = comb.concat %arg0, %arg1 : i40, i40
+  %1 = comb.icmp bin eq %0, %c-1_i80 : i80
+  // CHECK-DAG: [[OR:%.+]] = comb.or bin %arg0, %arg1 : i40
+  // CHECK-DAG: [[ZERO:%.+]] = hw.constant 0 : i40
+  // CHECK-DAG: [[NE:%.+]] = comb.icmp bin ne [[OR]], [[ZERO]] : i40
+  %c0_i80 = hw.constant 0 : i80
+  %2 = comb.icmp bin ne %0, %c0_i80 : i80
+  // CHECK: hw.output [[EQ]], [[NE]]
+  hw.output %1, %2 : i1, i1
+}
+
 // CHECK-LABEL: hw.module @icmpNeCanonicalizer
 hw.module @icmpNeCanonicalizer(in %arg0: i1, in %arg1: i1, in %arg2: i1, in %arg3: i1, in %arg4: i4, in %arg5: i4, in %arg6: i4, in %arg7: i4, out out0: i1, out out1: i1, out out2: i1, out out3: i1) {
   // CHECK: [[V0:%.+]] = comb.or bin %arg0, %arg1, %arg2, %arg3 : i1

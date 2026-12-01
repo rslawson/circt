@@ -448,9 +448,7 @@ ICMPCanonicalizer::matchAndRewrite(comb::ICmpOp op,
           }
           rewriter.replaceOpWithNewOp<comb::ICmpOp>(
               op, op.getPredicate(), andOp,
-              getConstant(APInt(*optionalWidth, rhs.getZExtValue(),
-                                /*isSigned=*/false, /*implicitTrunc=*/true)),
-              op.getTwoState());
+              getConstant(APInt::getAllOnes(*optionalWidth)), op.getTwoState());
           return success();
         }
 
@@ -467,9 +465,7 @@ ICMPCanonicalizer::matchAndRewrite(comb::ICmpOp op,
           }
           rewriter.replaceOpWithNewOp<comb::ICmpOp>(
               op, op.getPredicate(), orOp,
-              getConstant(APInt(*optionalWidth, rhs.getZExtValue(),
-                                /*isSigned=*/false, /*implicitTrunc=*/true)),
-              op.getTwoState());
+              getConstant(APInt::getZero(*optionalWidth)), op.getTwoState());
           return success();
         }
       }
