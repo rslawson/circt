@@ -398,6 +398,10 @@ struct ConvertAggregateConstant
       return array;
     if (auto arrayType = dyn_cast<hw::ArrayType>(type);
         arrayType && arrayType.getNumElements() == 1) {
+      // The element may itself be an aggregate that has to be rewritten, such
+      // as a nested single-element array.
+      if (auto elementArray = dyn_cast<ArrayAttr>(*array.begin()))
+        return rewriteArrayAttr(elementArray, arrayType.getElementType());
       return *array.begin();
     }
 

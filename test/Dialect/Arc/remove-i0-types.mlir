@@ -215,6 +215,21 @@ func.func @AggregateConstantStaysAggregate() -> !hw.array<2x!hw.array<1xi32>> {
   return %0 : !hw.array<2x!hw.array<1xi32>>
 }
 
+// CHECK-LABEL: func.func @AggregateConstantNestedSingleElement
+// CHECK-SAME: -> i32
+// CHECK-NEXT: hw.constant 7 : i32
+func.func @AggregateConstantNestedSingleElement() -> !hw.array<1x!hw.array<1xi32>> {
+  %0 = hw.aggregate_constant [[7 : i32]] : !hw.array<1x!hw.array<1xi32>>
+  return %0 : !hw.array<1x!hw.array<1xi32>>
+}
+
+// CHECK-LABEL: func.func @AggregateConstantSingleElementStruct
+// CHECK-NEXT: hw.aggregate_constant [1 : i8, 2 : i8] : !hw.struct<a: i8, b: i8>
+func.func @AggregateConstantSingleElementStruct() -> !hw.array<1x!hw.struct<a: i8, b: !hw.array<1xi8>>> {
+  %0 = hw.aggregate_constant [[1 : i8, [2 : i8]]] : !hw.array<1x!hw.struct<a: i8, b: !hw.array<1xi8>>>
+  return %0 : !hw.array<1x!hw.struct<a: i8, b: !hw.array<1xi8>>>
+}
+
 // A state of an i0 type holds no data. It is removed together with its reads and
 // writes, while states of other types are left untouched.
 // CHECK-LABEL: func.func @StateI0(%arg0: !arc.state<i32>)
