@@ -2951,6 +2951,26 @@ Value Context::materializeFixedSizeUnpackedArrayType(
     return moore::ArrayCreateOp::create(builder, loc, arrayType, elemVals);
   }
 
+  // Handle arrays of arrays recursively.
+  if (auto *elementType =
+          astType.elementType.getCanonicalType()
+              .as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+    auto arrayType = dyn_cast<moore::UnpackedArrayType>(type);
+    if (!arrayType)
+      return {};
+    SmallVector<Value> elemVals;
+    for (const auto &elem : constant.elements()) {
+      auto value =
+          materializeFixedSizeUnpackedArrayType(elem, *elementType, loc);
+      if (!value)
+        return {};
+      elemVals.push_back(value);
+    }
+    if (elemVals.size() != arrayType.getSize())
+      return {};
+    return moore::ArrayCreateOp::create(builder, loc, arrayType, elemVals);
+  }
+
   // Check whether underlying type is an integer, if so, get bit width
   unsigned bitWidth;
   if (astType.elementType.isIntegral())

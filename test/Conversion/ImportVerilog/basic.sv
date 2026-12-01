@@ -5556,3 +5556,18 @@ module UnpackedArrayElementConversion(input UnpackedConvStruct x [2],
   // CHECK: moore.assign %y, [[Y]]
   assign y = x;
 endmodule
+
+// Parameters holding arrays of arrays are materialized as constants.
+module NestedArrayParameter;
+  localparam int Rot [2][3] = '{'{0, 1, 2}, '{3, 4, 5}};
+  // CHECK-LABEL: func.func private @nestedArrayParameter(
+  // CHECK: [[C0:%.+]] = moore.constant 0 : i32
+  // CHECK: [[C1:%.+]] = moore.constant 1 : i32
+  // CHECK: [[C2:%.+]] = moore.constant 2 : i32
+  // CHECK: [[A0:%.+]] = moore.array_create [[C0]], [[C1]], [[C2]] : !moore.i32, !moore.i32, !moore.i32 -> uarray<3 x i32>
+  // CHECK: [[A1:%.+]] = moore.array_create {{%.+}}, {{%.+}}, {{%.+}} : !moore.i32, !moore.i32, !moore.i32 -> uarray<3 x i32>
+  // CHECK: moore.array_create [[A0]], [[A1]] : !moore.uarray<3 x i32>, !moore.uarray<3 x i32> -> uarray<2 x uarray<3 x i32>>
+  function automatic int nestedArrayParameter(int x, int y);
+    return Rot[x][y];
+  endfunction
+endmodule
