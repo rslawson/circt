@@ -273,3 +273,19 @@ func.func @ReadStateElements(%state: !arc.state<!hw.array<4xi8>>, %idx: i2, %v: 
   // CHECK: return [[A]], [[B]]
   return %1, %2 : i8, i8
 }
+
+// Elements of states holding nested arrays remain arrays, and are converted
+// from and to array references for their users and producers.
+// CHECK-LABEL: func.func @NestedStateElements
+func.func @NestedStateElements(%state: !arc.state<!hw.array<2xarray<3xi8>>>, %idx: i1, %j: i2) -> i8 {
+  // CHECK: [[ELEM:%.+]] = arc.state_read_element %arg0[%arg1] : <!hw.array<2xarray<3xi8>>>, i1 -> !hw.array<3xi8>
+  // CHECK: arc.arrayref.from_array {{%.+}} = [[ELEM]]
+  // CHECK: arc.arrayref.get
+  // CHECK: [[BACK:%.+]] = arc.arrayref.to_array
+  // CHECK: arc.state_write_element %arg0[%arg1] = [[BACK]] : <!hw.array<2xarray<3xi8>>>, i1, !hw.array<3xi8>
+  %0 = arc.state_read_element %state[%idx] : <!hw.array<2xarray<3xi8>>>, i1 -> !hw.array<3xi8>
+  %1 = hw.array_get %0[%j] : !hw.array<3xi8>, i2
+  %2 = hw.array_inject %0[%j], %1 : !hw.array<3xi8>, i2
+  arc.state_write_element %state[%idx] = %2 : <!hw.array<2xarray<3xi8>>>, i1, !hw.array<3xi8>
+  return %1 : i8
+}

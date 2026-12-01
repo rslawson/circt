@@ -535,9 +535,58 @@ struct ConvertTrivially : public OpConversionPattern<Op> {
 };
 
 using ConvertAllocState = ConvertTrivially<arc::AllocStateOp>;
-using ConvertStateReadElement = ConvertTrivially<arc::StateReadElementOp>;
 using ConvertSVWriteMem = ConvertTrivially<sim::SVWriteMemOp>;
-using ConvertStateWriteElement = ConvertTrivially<arc::StateWriteElementOp>;
+
+/// Get the element type of a state holding an array, after conversion.
+static Type getStateElementType(Value state) {
+  auto type = cast<StateType>(state.getType()).getType();
+  if (auto arrayType = dyn_cast<ArrayType>(type))
+    return arrayType.getElementType();
+  return cast<ArrayRefType>(type).getElementType();
+}
+
+/// Elements of states holding nested arrays remain arrays. Convert them from
+/// and to array references for the users and producers of the element.
+struct ConvertStateReadElement
+    : public OpConversionPattern<StateReadElementOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(StateReadElementOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto elementType = getStateElementType(adaptor.getState());
+    Value value =
+        StateReadElementOp::create(rewriter, op.getLoc(), elementType,
+                                   adaptor.getState(), adaptor.getIndex());
+    auto resultType = getTypeConverter()->convertType(op.getType());
+    if (auto refType = dyn_cast<ArrayRefType>(resultType);
+        refType && resultType != elementType) {
+      Value alloc = ArrayRefAllocOp::create(rewriter, op.getLoc(), refType, {});
+      value = ArrayRefFromArrayOp::create(rewriter, op.getLoc(), refType, alloc,
+                                          value);
+    }
+    rewriter.replaceOp(op, value);
+    return success();
+  }
+};
+
+struct ConvertStateWriteElement
+    : public OpConversionPattern<StateWriteElementOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(StateWriteElementOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto elementType = getStateElementType(adaptor.getState());
+    Value value = adaptor.getValue();
+    if (value.getType() != elementType && isa<ArrayRefType>(value.getType()))
+      value =
+          ArrayRefToArrayOp::create(rewriter, op.getLoc(), elementType, value);
+    rewriter.replaceOpWithNewOp<StateWriteElementOp>(op, adaptor.getState(),
+                                                     adaptor.getIndex(), value);
+    return success();
+  }
+};
 using ConvertRootInput = ConvertTrivially<arc::RootInputOp>;
 using ConvertRootOutput = ConvertTrivially<arc::RootOutputOp>;
 using ConvertUnrealizedConversionCast =
@@ -586,6 +635,16 @@ void LowerArraysPass::runOnOperation() {
   target.addDynamicallyLegalOp<ArrayGetOp>([&](ArrayGetOp op) {
     return converter.isLegal(op.getInput().getType());
   });
+  // Elements of states holding nested arrays are arrays.
+  target.addDynamicallyLegalOp<StateReadElementOp>([&](StateReadElementOp op) {
+    return converter.isLegal(op.getState().getType()) &&
+           op.getType() == getStateElementType(op.getState());
+  });
+  target.addDynamicallyLegalOp<StateWriteElementOp>(
+      [&](StateWriteElementOp op) {
+        return converter.isLegal(op.getState().getType()) &&
+               op.getValue().getType() == getStateElementType(op.getState());
+      });
   target.addDynamicallyLegalOp<ArrayCreateOp, ArrayInjectOp>(
       [&](Operation *op) {
         return converter.isLegal(op->getResult(0).getType());
