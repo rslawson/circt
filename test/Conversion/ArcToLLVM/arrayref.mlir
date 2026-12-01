@@ -186,3 +186,13 @@ func.func @ArrayRefInitZeroArray() -> !arc.arrayref<2x!hw.array<1xi32>> {
   return %0 : !arc.arrayref<2x!hw.array<1xi32>>
 }
 
+
+// Elements of aggregate types are initialized from aggregate constants.
+// CHECK-LABEL: llvm.func @AllocInitStruct
+// CHECK: llvm.mlir.addressof @_aggregate_const_global
+// CHECK: llvm.load {{%.+}} : !llvm.ptr -> !llvm.struct<(i8, i8)>
+// CHECK: llvm.store {{%.+}}, {{%.+}} : !llvm.struct<(i8, i8)>, !llvm.ptr
+func.func @AllocInitStruct() -> !arc.arrayref<1x!hw.struct<a: i8, b: i8>> {
+  %0 = arc.arrayref.alloc init([[1 : i8, 2 : i8]]) : !arc.arrayref<1x!hw.struct<a: i8, b: i8>>
+  return %0 : !arc.arrayref<1x!hw.struct<a: i8, b: i8>>
+}

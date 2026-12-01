@@ -2984,8 +2984,21 @@ struct ArrayRefAllocOpLowering : public OpConversionPattern<ArrayRefAllocOp> {
           rewriter, loc, rewriter.getI64Type(), elemIndex * elemByteWidth);
       auto elemAddr =
           LLVM::GEPOp::create(rewriter, loc, ptrTy, i8Ty, alloc, elemOffset);
-      auto elem = LLVM::ConstantOp::create(
-          rewriter, loc, arrayRefType.getElementType(), initAttr[i]);
+      // Elements of aggregate types, such as structs, are created as aggregate
+      // constants, which are lowered to LLVM by their own pattern.
+      Value elem;
+      auto elementType = arrayRefType.getElementType();
+      if (isa<IntegerType>(elementType)) {
+        elem =
+            LLVM::ConstantOp::create(rewriter, loc, elementType, initAttr[i]);
+      } else {
+        auto aggregate = hw::AggregateConstantOp::create(
+            rewriter, loc, elementType, cast<ArrayAttr>(initAttr[i]));
+        elem = UnrealizedConversionCastOp::create(
+                   rewriter, loc, getTypeConverter()->convertType(elementType),
+                   aggregate.getResult())
+                   .getResult(0);
+      }
       LLVM::StoreOp::create(rewriter, loc, elem, elemAddr);
     }
   }
