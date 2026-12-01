@@ -726,10 +726,15 @@ def ConvertToArcsPass : Pass<"convert-to-arcs", "mlir::ModuleOp"> {
     replaced with an arc invocation, where the register is now represented as a
     latency.
   }];
-  let dependentDialects = ["circt::arc::ArcDialect", "circt::hw::HWDialect"];
+  let dependentDialects = ["circt::arc::ArcDialect", "circt::hw::HWDialect",
+                           "circt::llhd::LLHDDialect"];
   let options = [
     Option<"tapRegisters", "tap-registers", "bool", "true",
       "Make registers observable">,
+    Option<"breakLoops", "break-loops", "bool", "false",
+      "Break combinational loops through a signal updated in a delta cycle, "
+      "which re-evaluates the loop until it settles, rather than reporting "
+      "an error">,
   ];
 }
 

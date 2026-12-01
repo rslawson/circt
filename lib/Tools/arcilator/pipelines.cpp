@@ -79,6 +79,7 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
   {
     ConvertToArcsPassOptions opts;
     opts.tapRegisters = options.observeRegisters;
+    opts.breakLoops = options.breakCombLoops;
     pm.addPass(createConvertToArcsPass(opts));
   }
   if (options.shouldDedup)

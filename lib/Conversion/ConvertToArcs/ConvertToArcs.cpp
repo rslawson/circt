@@ -191,6 +191,7 @@ struct Converter {
   LogicalResult runOnModule(HWModuleOp module);
   LogicalResult analyzeFanIn();
   bool narrowLoop();
+  void breakLoop();
   void extractArcs(HWModuleOp module);
   LogicalResult absorbRegs(HWModuleOp module);
 
@@ -221,6 +222,10 @@ struct Converter {
   /// Whether registers should be made observable by assigning their arcs a
   /// "name" attribute.
   bool tapRegisters;
+
+  /// Whether combinational loops that cannot be narrowed are broken through a
+  /// signal, rather than reported as an error.
+  bool breakLoops;
 };
 } // namespace
 
@@ -305,6 +310,10 @@ LogicalResult Converter::runOnModule(HWModuleOp module) {
   // not converge.
   for (unsigned attempt = 0; failed(analyzeFanIn()); ++attempt) {
     if (attempt == 1000 || !narrowLoop()) {
+      if (breakLoops) {
+        breakLoop();
+        continue;
+      }
       auto diag = loop.front()->emitError("combinational loop detected");
       for (auto *op : llvm::drop_begin(loop))
         diag.attachNote(op->getLoc()) << "through " << op->getName() << " here";
@@ -443,6 +452,49 @@ bool Converter::narrowLoop() {
     if (isOpTriviallyDead(inputOp))
       inputOp->erase();
   return changed;
+}
+
+/// Break the loop found by `analyzeFanIn` through a signal. The result of one
+/// operation on the loop is driven onto the signal with a delta delay, and its
+/// users read the signal instead. A change of the result thus re-evaluates the
+/// model in a delta cycle, in which the users observe the new value, which
+/// iterates the loop until it settles, as in an event-driven simulator.
+void Converter::breakLoop() {
+  // Break the loop at the narrowest integer value on it.
+  Operation *breakOp = nullptr;
+  unsigned breakWidth = 0;
+  for (auto *op : loop) {
+    if (op->getNumResults() != 1)
+      continue;
+    auto type = dyn_cast<IntegerType>(op->getResult(0).getType());
+    if (!type)
+      continue;
+    if (!breakOp || type.getWidth() < breakWidth) {
+      breakOp = op;
+      breakWidth = type.getWidth();
+    }
+  }
+  if (!breakOp)
+    breakOp = loop.front();
+  auto value = breakOp->getResult(0);
+  auto loc = breakOp->getLoc();
+  LLVM_DEBUG(llvm::dbgs() << "- Breaking loop at " << *breakOp << "\n");
+  mlir::emitWarning(loc) << "combinational loop broken through a signal "
+                            "updated in delta cycles";
+
+  OpBuilder builder(breakOp);
+  builder.setInsertionPointAfter(breakOp);
+  auto type = value.getType();
+  Value init = hw::ConstantOp::create(builder, loc,
+                                      APInt::getZero(hw::getBitWidth(type)));
+  if (init.getType() != type)
+    init = hw::BitcastOp::create(builder, loc, type, init);
+  auto signal = llhd::SignalOp::create(builder, loc, llhd::RefType::get(type),
+                                       StringAttr{}, init);
+  auto probe = llhd::ProbeOp::create(builder, loc, signal);
+  value.replaceAllUsesWith(probe.getResult());
+  auto delay = llhd::ConstantTimeOp::create(builder, loc, 0, "ns", 1);
+  llhd::DriveOp::create(builder, loc, signal, value, delay, Value{});
 }
 
 void Converter::extractArcs(HWModuleOp module) {
@@ -864,6 +916,7 @@ void ConvertToArcsPass::runOnOperation() {
   // Outline operations into arcs.
   Converter outliner;
   outliner.tapRegisters = tapRegisters;
+  outliner.breakLoops = breakLoops;
   if (failed(outliner.run(getOperation())))
     return signalPassFailure();
 }

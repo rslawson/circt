@@ -164,6 +164,13 @@ static llvm::cl::opt<bool> flattenModulesFirst(
                    "to arcs"),
     llvm::cl::init(false), llvm::cl::cat(mainCategory));
 
+static llvm::cl::opt<bool> breakCombLoops(
+    "break-comb-loops",
+    llvm::cl::desc("Break combinational loops through signals updated in "
+                   "delta cycles, like an event-driven simulator, rather than "
+                   "reporting an error"),
+    llvm::cl::init(false), llvm::cl::cat(mainCategory));
+
 static llvm::cl::opt<bool> shouldDetectEnables(
     "detect-enables",
     llvm::cl::desc("Infer enable conditions for states to avoid computation"),
@@ -525,6 +532,7 @@ static void populateHwModuleToArcPipeline(PassManager &pm, bool hasDumpVars) {
   conversionOpt.observeRegisters = observeRegisters || hasTrace;
   conversionOpt.shouldDedup = shouldDedup;
   conversionOpt.flattenModulesFirst = flattenModulesFirst;
+  conversionOpt.breakCombLoops = breakCombLoops;
   populateArcConversionPipeline(pm, conversionOpt);
 
   // Perform arc-level optimizations that are not specific to software

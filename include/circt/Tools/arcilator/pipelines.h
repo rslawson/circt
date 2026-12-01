@@ -64,6 +64,13 @@ struct ArcConversionOptions : mlir::PassPipelineOptions<ArcConversionOptions> {
       llvm::cl::desc("Inline all module instances before converting the "
                      "modules to arcs"),
       llvm::cl::init(false)};
+
+  Option<bool> breakCombLoops{
+      *this, "break-comb-loops",
+      llvm::cl::desc("Break combinational loops through signals updated in "
+                     "delta cycles, like an event-driven simulator, rather "
+                     "than reporting an error"),
+      llvm::cl::init(false)};
 };
 void populateArcConversionPipeline(mlir::OpPassManager &pm,
                                    const ArcConversionOptions &options = {});
