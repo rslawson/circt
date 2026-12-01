@@ -83,6 +83,18 @@ struct ModelOpLowering : public OpConversionPattern<arc::ModelOp> {
   }
 };
 
+/// Create a GEP index for a byte offset into the model storage. Constant GEP
+/// indices only hold a limited number of bits, which the storage of models
+/// with large memories exceeds. Such offsets are passed as a value instead.
+static LLVM::GEPArg getStorageOffset(OpBuilder &builder, Location loc,
+                                     int64_t offset) {
+  if (offset >= -(int64_t(1) << 20) && offset < (int64_t(1) << 20))
+    return LLVM::GEPArg(static_cast<int32_t>(offset));
+  return LLVM::ConstantOp::create(builder, loc, builder.getI64Type(),
+                                  builder.getI64IntegerAttr(offset))
+      .getResult();
+}
+
 struct AllocStorageOpLowering
     : public OpConversionPattern<arc::AllocStorageOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -92,9 +104,9 @@ struct AllocStorageOpLowering
     auto type = typeConverter->convertType(op.getType());
     if (!op.getOffset().has_value())
       return failure();
-    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(op, type, rewriter.getI8Type(),
-                                             adaptor.getInput(),
-                                             LLVM::GEPArg(*op.getOffset()));
+    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(
+        op, type, rewriter.getI8Type(), adaptor.getInput(),
+        getStorageOffset(rewriter, op.getLoc(), *op.getOffset()));
     return success();
   }
 };
@@ -115,7 +127,8 @@ struct AllocStateLikeOpLowering : public OpConversionPattern<ConcreteOp> {
     Value ptr = LLVM::GEPOp::create(
         rewriter, op->getLoc(), adaptor.getStorage().getType(),
         rewriter.getI8Type(), adaptor.getStorage(),
-        LLVM::GEPArg(offsetAttr.getValue().getZExtValue()));
+        getStorageOffset(rewriter, op->getLoc(),
+                         offsetAttr.getValue().getZExtValue()));
     rewriter.replaceOp(op, ptr);
     return success();
   }
@@ -357,7 +370,8 @@ struct AllocMemoryOpLowering : public OpConversionPattern<arc::AllocMemoryOp> {
     Value ptr = LLVM::GEPOp::create(
         rewriter, op.getLoc(), adaptor.getStorage().getType(),
         rewriter.getI8Type(), adaptor.getStorage(),
-        LLVM::GEPArg(offsetAttr.getValue().getZExtValue()));
+        getStorageOffset(rewriter, op.getLoc(),
+                         offsetAttr.getValue().getZExtValue()));
 
     rewriter.replaceOp(op, ptr);
     return success();

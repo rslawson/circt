@@ -599,3 +599,16 @@ func.func @ReadMemoryFile(%name: !sim.dstring, %mem: !arc.arrayref<4xi8>) {
   arc.arrayref.read_memory_file %name, %mem {lowAddress = 0 : i64} : <4xi8>
   return
 }
+
+// Storage offsets beyond the range of constant GEP indices are passed as
+// values.
+// CHECK-LABEL: llvm.func @LargeStorageOffsets
+func.func @LargeStorageOffsets(%arg0: !arc.storage) {
+  // CHECK: [[OFFSET:%.+]] = llvm.mlir.constant(536870912 : i64) : i64
+  // CHECK: llvm.getelementptr %arg0[[[OFFSET]]] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %0 = arc.alloc_state %arg0 {offset = 536870912} : (!arc.storage) -> !arc.state<i8>
+  // CHECK: [[OFFSET:%.+]] = llvm.mlir.constant(1073741824 : i64) : i64
+  // CHECK: llvm.getelementptr %arg0[[[OFFSET]]] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  %1 = arc.alloc_memory %arg0 {offset = 1073741824, stride = 1} : (!arc.storage) -> !arc.memory<4 x i8, i2>
+  return
+}

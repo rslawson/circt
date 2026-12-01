@@ -567,11 +567,15 @@ LogicalResult RuntimeModelContext::insertTraceInstrumentation() {
           // Invoke the instrumentation function
           auto statePtrCast = UnrealizedConversionCastOp::create(
               scfBuilder, loc, ptrTy, writeOp.getState());
+          // Pass the offset as a value, since constant indices only hold a
+          // limited number of bits.
+          auto negOffset = LLVM::ConstantOp::create(
+              scfBuilder, loc,
+              scfBuilder.getI64IntegerAttr(
+                  -static_cast<int64_t>(tapAttr.getStateOffset())));
           auto baseStatePtr = LLVM::GEPOp::create(
               scfBuilder, loc, ptrTy, scfBuilder.getI8Type(),
-              statePtrCast.getResult(0),
-              {LLVM::GEPArg(-1 *
-                            static_cast<int32_t>(tapAttr.getStateOffset()))});
+              statePtrCast.getResult(0), ValueRange{negOffset});
           auto tapIdxCst = LLVM::ConstantOp::create(
               scfBuilder, loc, scfBuilder.getI64IntegerAttr(tapId));
           Value storeVal = writeOp.getValue();
