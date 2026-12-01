@@ -116,3 +116,44 @@ endmodule
 module SubF;
   logic [7:0] x;
 endmodule
+
+// Instances may reference each other's internals. The instance created first
+// receives the outputs of the instance created after it.
+// CHECK-LABEL: moore.module @CrossRefTop()
+// CHECK: %a.x = moore.instance "a" @CrossRefA(b.y: %b.y: !moore.ref<l1>) -> (x: !moore.ref<l1>)
+// CHECK: %b.y = moore.instance "b" @CrossRefB(a.x: %a.x: !moore.ref<l1>) -> (y: !moore.ref<l1>)
+module CrossRefTop;
+  CrossRefA a();
+  CrossRefB b();
+endmodule
+module CrossRefA;
+  logic x;
+  assign x = CrossRefTop.b.y;
+endmodule
+module CrossRefB;
+  logic y;
+  assign y = CrossRefTop.a.x;
+endmodule
+
+// Calls of tasks of other instances pass the variables captured by the task
+// through hierarchical ports.
+// CHECK-LABEL: moore.module private @HierCallMonitor(
+// CHECK: %count = moore.variable : <i32>
+// CHECK: moore.instance "child" @HierCallChild({{.*}}mon.count: %count: !moore.ref<i32>)
+// CHECK-LABEL: moore.coroutine private @fail(%arg0: !moore.ref<i32>)
+// CHECK-LABEL: moore.module private @HierCallChild(
+// CHECK-SAME: in %mon.count : !moore.ref<i32>
+// CHECK: moore.call_coroutine @fail(%mon.count)
+module HierCallTop(input logic clk);
+  HierCallMonitor mon(.clk(clk));
+endmodule
+module HierCallMonitor(input logic clk);
+  int count;
+  task fail();
+    count = count + 1;
+  endtask
+  HierCallChild child(.clk(clk));
+endmodule
+module HierCallChild(input logic clk);
+  always @(posedge clk) HierCallTop.mon.fail();
+endmodule

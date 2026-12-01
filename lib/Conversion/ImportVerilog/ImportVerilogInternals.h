@@ -638,6 +638,13 @@ struct Context {
   SmallVector<std::pair<Value, const slang::ast::Expression *>>
       deferredInterfacePortConnections;
 
+  /// Hierarchical inputs of module instances whose values are only available
+  /// once the other module instances of the enclosing module have been
+  /// created. Each input is connected to a placeholder value, which is replaced
+  /// with the hierarchical value once all instances exist.
+  SmallVector<std::tuple<Value, const HierPathInfo *, Location>>
+      deferredHierInputs;
+
   /// A stack of assignment left-hand side values. Each assignment will push its
   /// lowered left-hand side onto this stack before lowering its right-hand
   /// side. This allows expressions to resolve the opaque

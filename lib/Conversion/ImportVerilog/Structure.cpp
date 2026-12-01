@@ -858,6 +858,16 @@ struct ModuleVisitor : public BaseVisitor {
       for (auto &alias : hierPath.valueSyms)
         if ((hierValue = context.valueSymbols.lookup(alias.first)))
           break;
+      // The value may come from an instance that has not been created yet,
+      // for example if two instances reference each other's internals. Use a
+      // placeholder that is replaced once all instances have been created.
+      if (!hierValue) {
+        auto type = moduleType.getInputTypes()[inputValues.size()];
+        hierValue = mlir::UnrealizedConversionCastOp::create(builder, loc, type,
+                                                             ValueRange{})
+                        .getResult(0);
+        context.deferredHierInputs.push_back({hierValue, &hierPath, loc});
+      }
       inputValues.push_back(hierValue);
     }
 
@@ -1453,6 +1463,23 @@ struct ModulePredeclaration {
     // to instance internals available before earlier procedural blocks lower.
     if (failed(predeclareModuleInstanceScope(scope, blockNamePrefix)))
       return failure();
+
+    // Resolve the hierarchical inputs of instances that refer to values of
+    // instances created after them.
+    auto hierInputs = std::move(context.deferredHierInputs);
+    context.deferredHierInputs.clear();
+    for (auto [placeholder, hierPath, loc] : hierInputs) {
+      Value value;
+      for (auto &alias : hierPath->valueSyms)
+        if ((value = context.valueSymbols.lookup(alias.first)))
+          break;
+      if (!value)
+        return mlir::emitError(loc) << "unable to resolve hierarchical input `"
+                                    << hierPath->hierName.getValue() << "`";
+      auto *castOp = placeholder.getDefiningOp();
+      placeholder.replaceAllUsesWith(value);
+      castOp->erase();
+    }
 
     // Drive the interface ports connected to hierarchical values that have
     // become available with the module instances.

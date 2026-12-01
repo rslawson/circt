@@ -32,17 +32,6 @@ struct InstBodyVisitor
   }
 
   void handle(const slang::ast::HierarchicalValueExpression &expr) {
-    auto builder = context.builder;
-    auto *currentInstBody =
-        expr.symbol.getParentScope()->getContainingInstance();
-    auto *outermostInstBody =
-        outermostModule.as_if<slang::ast::InstanceBodySymbol>();
-
-    // Like module Foo; int a; Foo.a; endmodule.
-    // Ignore "Foo.a" invoked by this module itself.
-    if (currentInstBody == outermostInstBody)
-      return;
-
     // References resolved via an interface port (e.g. `bus.member` where `bus`
     // is an `Iface.modport` port) are not cross-instance hierarchical accesses;
     // they are handled by the interface port lowering machinery in
@@ -50,11 +39,39 @@ struct InstBodyVisitor
     // to the module signature that nothing fills in at the instance site.
     if (expr.ref.isViaIfacePort())
       return;
+    handleSymbol(expr.symbol);
+  }
 
-    if (isCompileTimeConstant(expr.symbol.kind))
+  /// Calls of functions and tasks of other module instances, such as
+  /// `top.monitor.fail()`, pass the variables captured by the function from
+  /// its module. These are referenced hierarchically by the calling module.
+  void handle(const slang::ast::CallExpression &expr) {
+    if (!expr.isSystemCall()) {
+      const auto *subroutine =
+          std::get<const slang::ast::SubroutineSymbol *>(expr.subroutine);
+      auto it = context.functionCaptures.find(subroutine);
+      if (it != context.functionCaptures.end())
+        for (const auto *symbol : it->second)
+          handleSymbol(*symbol);
+    }
+    visitDefault(expr);
+  }
+
+  void handleSymbol(const slang::ast::ValueSymbol &symbol) {
+    auto builder = context.builder;
+    auto *currentInstBody = symbol.getParentScope()->getContainingInstance();
+    auto *outermostInstBody =
+        outermostModule.as_if<slang::ast::InstanceBodySymbol>();
+
+    // Like module Foo; int a; Foo.a; endmodule.
+    // Ignore "Foo.a" invoked by this module itself.
+    if (!currentInstBody || currentInstBody == outermostInstBody)
       return;
 
-    auto hierName = builder.getStringAttr(expr.symbol.name);
+    if (isCompileTimeConstant(symbol.kind))
+      return;
+
+    auto hierName = builder.getStringAttr(symbol.name);
     const slang::ast::InstanceBodySymbol *parentInstBody = nullptr;
 
     // Record `name` on `body`, or add this symbol as an alias if another
@@ -65,13 +82,13 @@ struct InstBodyVisitor
       for (auto &path : context.hierPaths[body])
         if (path.hierName == name) {
           if (!llvm::any_of(path.valueSyms, [&](auto &alias) {
-                return alias.first == &expr.symbol;
+                return alias.first == &symbol;
               }))
-            path.valueSyms.push_back({&expr.symbol, currentInstBody});
+            path.valueSyms.push_back({&symbol, currentInstBody});
           return;
         }
       context.hierPaths[body].push_back(
-          HierPathInfo{name, {}, direction, {{&expr.symbol, currentInstBody}}});
+          HierPathInfo{name, {}, direction, {{&symbol, currentInstBody}}});
     };
 
     auto parentOf = [](const slang::ast::InstanceBodySymbol *body)
