@@ -12,6 +12,7 @@
 #include "circt/Dialect/Comb/CombOps.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/HW/HWTypes.h"
+#include "circt/Dialect/Sim/SimOps.h"
 #include "circt/Support/LLVM.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -333,6 +334,26 @@ struct ConvertArrayCreate : public OpConversionPattern<hw::ArrayCreateOp> {
   }
 };
 
+// Creates a queue from an array with a single element, which is replaced with
+// the element, by pushing the element onto an empty queue.
+struct ConvertQueueFromArray
+    : public OpConversionPattern<sim::QueueFromArrayOp> {
+  using OpConversionPattern<sim::QueueFromArrayOp>::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::QueueFromArrayOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (cast<hw::ArrayType>(op.getInput().getType()).getNumElements() != 1 ||
+        adaptor.getInput().size() != 1)
+      return failure();
+    auto queueType = cast<sim::QueueType>(op.getType());
+    Value queue = sim::QueueEmptyOp::create(rewriter, op.getLoc(), queueType);
+    queue = sim::QueuePushBackOp::create(rewriter, op.getLoc(), queue,
+                                         adaptor.getInput().front());
+    rewriter.replaceOp(op, queue);
+    return success();
+  }
+};
+
 // Converts array_inject with i0 index to just return the element.
 struct ConvertArrayInject : public OpConversionPattern<hw::ArrayInjectOp> {
   using OpConversionPattern<hw::ArrayInjectOp>::OpConversionPattern;
@@ -506,13 +527,13 @@ void RemoveI0TypesPass::runOnOperation() {
            });
   });
 
-  patterns.add<
-      ConvertFuncOp, LegalizeGeneric<func::ReturnOp>,
-      LegalizeGeneric<func::CallOp>, LegalizeGeneric<hw::StructCreateOp>,
-      ConvertArrayGet, ConvertArrayCreate, ConvertArrayInject, ConvertBranch,
-      ConvertCondBranch, ConvertSwitch, ConvertICmp, ConvertArrayConcat,
-      ConvertConcat, ConvertGeneric, ConvertAggregateConstant>(converter,
-                                                               &getContext());
+  patterns
+      .add<ConvertFuncOp, LegalizeGeneric<func::ReturnOp>,
+           LegalizeGeneric<func::CallOp>, LegalizeGeneric<hw::StructCreateOp>,
+           ConvertArrayGet, ConvertArrayCreate, ConvertArrayInject,
+           ConvertQueueFromArray, ConvertBranch, ConvertCondBranch,
+           ConvertSwitch, ConvertICmp, ConvertArrayConcat, ConvertConcat,
+           ConvertGeneric, ConvertAggregateConstant>(converter, &getContext());
   ConversionConfig config;
   config.allowPatternRollback = false;
   if (failed(applyFullConversion(getOperation(), target, std::move(patterns),

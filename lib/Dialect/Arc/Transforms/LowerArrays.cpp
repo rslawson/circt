@@ -645,6 +645,8 @@ void LowerArraysPass::runOnOperation() {
            op.getDimLows().size() != 1 || op.getSliceLeft() ||
            op.getEnumValues();
   });
+  // Queues are created from array values.
+  target.addLegalOp<sim::QueueFromArrayOp>();
   // Arrays within structs or unions always use !hw.array.
   target.addLegalOp<StructCreateOp, StructInjectOp, StructExtractOp,
                     StructExplodeOp, UnionCreateOp, UnionExtractOp>();

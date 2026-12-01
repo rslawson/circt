@@ -103,6 +103,12 @@ struct APICallbacks {
                          uint32_t elementSize);
   void *(*fnQueueDelete)(const void *queue, int32_t index);
   uint8_t (*fnQueueEqual)(const void *lhs, const void *rhs);
+  void *(*fnQueueSlice)(const void *queue, int32_t low, int32_t high,
+                        uint32_t elementSize);
+  void *(*fnQueueConcat)(const void *lhs, const void *rhs);
+  void *(*fnQueueFromArray)(const void *data, uint32_t count,
+                            uint32_t elementSize);
+  void *(*fnQueueTruncate)(const void *queue, uint32_t maxSize);
 
   static constexpr char symNameAllocInstance[] = "arcRuntimeIR_allocInstance";
   static constexpr char symNameDeleteInstance[] = "arcRuntimeIR_deleteInstance";
@@ -165,6 +171,10 @@ struct APICallbacks {
   static constexpr char symNameQueueInsert[] = "arcRuntimeIR_queueInsert";
   static constexpr char symNameQueueDelete[] = "arcRuntimeIR_queueDelete";
   static constexpr char symNameQueueEqual[] = "arcRuntimeIR_queueEqual";
+  static constexpr char symNameQueueSlice[] = "arcRuntimeIR_queueSlice";
+  static constexpr char symNameQueueConcat[] = "arcRuntimeIR_queueConcat";
+  static constexpr char symNameQueueFromArray[] = "arcRuntimeIR_queueFromArray";
+  static constexpr char symNameQueueTruncate[] = "arcRuntimeIR_queueTruncate";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

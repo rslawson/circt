@@ -372,6 +372,26 @@ ARC_IR_EXPORT void *arcRuntimeIR_queueInsert(const void *queue, int32_t index,
 /// leave the queue unchanged.
 ARC_IR_EXPORT void *arcRuntimeIR_queueDelete(const void *queue, int32_t index);
 
+/// Return a queue with the elements from index `low` to `high` inclusive.
+/// Out of bounds elements are zero.
+ARC_IR_EXPORT void *arcRuntimeIR_queueSlice(const void *queue, int32_t low,
+                                            int32_t high, uint32_t elementSize);
+
+/// Return the concatenation of two queues.
+ARC_IR_EXPORT void *arcRuntimeIR_queueConcat(const void *lhs, const void *rhs);
+
+/// Return a queue with the `count` elements of `elementSize` bytes each of the
+/// array at `data`. The elements of an unpacked array are ordered from its
+/// highest index to its lowest, as in `hw.array_create`, so the queue's first
+/// element is the array's last.
+ARC_IR_EXPORT void *arcRuntimeIR_queueFromArray(const void *data,
+                                                uint32_t count,
+                                                uint32_t elementSize);
+
+/// Return a queue with the elements beyond the first `maxSize` removed.
+ARC_IR_EXPORT void *arcRuntimeIR_queueTruncate(const void *queue,
+                                               uint32_t maxSize);
+
 /// Return 1 if two queues hold the same elements, and 0 otherwise.
 ARC_IR_EXPORT uint8_t arcRuntimeIR_queueEqual(const void *lhs, const void *rhs);
 

@@ -125,6 +125,49 @@ void *arcRuntimeIR_queueDelete(const void *queue, int32_t index) {
   return makeQueue(std::move(copy));
 }
 
+void *arcRuntimeIR_queueSlice(const void *queue, int32_t low, int32_t high,
+                              uint32_t elementSize) {
+  auto &elements = getElements(queue);
+  std::vector<std::string> slice;
+  for (int64_t index = low; index <= high; ++index) {
+    if (index >= 0 && size_t(index) < elements.size())
+      slice.push_back(elements[index]);
+    else
+      slice.push_back(std::string(elementSize, '\0'));
+  }
+  return makeQueue(std::move(slice));
+}
+
+void *arcRuntimeIR_queueConcat(const void *lhs, const void *rhs) {
+  if (!lhs)
+    return const_cast<void *>(rhs);
+  if (!rhs)
+    return const_cast<void *>(lhs);
+  auto elements = getElements(lhs);
+  auto &rhsElements = getElements(rhs);
+  elements.insert(elements.end(), rhsElements.begin(), rhsElements.end());
+  return makeQueue(std::move(elements));
+}
+
+void *arcRuntimeIR_queueFromArray(const void *data, uint32_t count,
+                                  uint32_t elementSize) {
+  std::vector<std::string> elements;
+  elements.reserve(count);
+  for (uint32_t index = count; index > 0; --index)
+    elements.push_back(toElement(static_cast<const char *>(data) +
+                                     size_t(index - 1) * elementSize,
+                                 elementSize));
+  return makeQueue(std::move(elements));
+}
+
+void *arcRuntimeIR_queueTruncate(const void *queue, uint32_t maxSize) {
+  auto &elements = getElements(queue);
+  if (elements.size() <= maxSize)
+    return const_cast<void *>(queue);
+  return makeQueue(
+      std::vector<std::string>(elements.begin(), elements.begin() + maxSize));
+}
+
 uint8_t arcRuntimeIR_queueEqual(const void *lhs, const void *rhs) {
   return lhs == rhs || getElements(lhs) == getElements(rhs);
 }

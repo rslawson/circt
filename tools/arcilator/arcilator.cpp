@@ -524,6 +524,18 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameQueueEqual,
                               runtimeCallbacks.fnQueueEqual);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueSlice,
+                              runtimeCallbacks.fnQueueSlice);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueConcat,
+                              runtimeCallbacks.fnQueueConcat);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueFromArray,
+                              runtimeCallbacks.fnQueueFromArray);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueTruncate,
+                              runtimeCallbacks.fnQueueTruncate);
     return symbolMap;
   });
 }

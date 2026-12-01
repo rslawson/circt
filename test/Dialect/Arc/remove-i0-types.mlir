@@ -321,3 +321,14 @@ func.func @SingleElementArray(%a: !hw.array<1xi4>, %i: i1, %v: i4) -> (i4, !hw.a
   %1 = hw.array_inject %a[%i], %v : !hw.array<1xi4>, i1
   return %0, %1 : i4, !hw.array<1xi4>
 }
+
+// A queue created from an array with a single element, which is replaced with
+// the element, pushes the element onto an empty queue.
+// CHECK-LABEL: func.func @QueueFromSingleElementArray(%arg0: i8)
+// CHECK-NEXT:    [[EMPTY:%.+]] = sim.queue.empty : <i8, 0>
+// CHECK-NEXT:    [[QUEUE:%.+]] = sim.queue.push_back %arg0 into [[EMPTY]] : <i8, 0>
+// CHECK-NEXT:    return [[QUEUE]]
+func.func @QueueFromSingleElementArray(%arg0: !hw.array<1xi8>) -> !sim.queue<i8, 0> {
+  %0 = sim.queue.from_array %arg0 : !hw.array<1xi8> -> <i8, 0>
+  return %0 : !sim.queue<i8, 0>
+}

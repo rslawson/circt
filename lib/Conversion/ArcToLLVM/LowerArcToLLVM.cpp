@@ -1871,6 +1871,123 @@ struct QueueDeleteOpLowering : public QueueLowering<sim::QueueDeleteOp> {
   }
 };
 
+/// Limit a queue to the bound of its type. A bound of N allows N + 1 elements;
+/// a bound of 0 means the queue is unbounded.
+template <typename OpTy>
+static Value truncateQueue(const QueueLowering<OpTy> &lowering,
+                           OpBuilder &builder, Operation *op, Value queue,
+                           sim::QueueType type) {
+  if (type.getBound() == 0)
+    return queue;
+  auto func = lowering.getFunc(
+      builder, op, runtime::APICallbacks::symNameQueueTruncate,
+      {lowering.ptrType(), lowering.i32Type()}, lowering.ptrType());
+  if (failed(func))
+    return {};
+  auto maxSize = lowering.constInt(builder, op->getLoc(), lowering.i32Type(),
+                                   type.getBound() + 1);
+  return LLVM::CallOp::create(builder, op->getLoc(), *func,
+                              ValueRange{queue, maxSize})
+      .getResult();
+}
+
+struct QueueSliceOpLowering : public QueueLowering<sim::QueueSliceOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueSliceOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = ptrType();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameQueueSlice,
+                        {ptr, i32Type(), i32Type(), i32Type()}, ptr);
+    if (failed(func))
+      return failure();
+    auto elementType = cast<sim::QueueType>(op.getType()).getElementType();
+    auto [slot, size] = allocElement(rewriter, loc, elementType);
+    (void)slot;
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, *func,
+        ValueRange{adaptor.getQueue(), adaptor.getLowIdx(),
+                   adaptor.getHighIdx(), size});
+    return success();
+  }
+};
+
+struct QueueConcatOpLowering : public QueueLowering<sim::QueueConcatOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueConcatOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = ptrType();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameQueueConcat,
+                        {ptr, ptr}, ptr);
+    if (failed(func))
+      return failure();
+    Value result;
+    for (auto input : adaptor.getInputs())
+      result = result ? LLVM::CallOp::create(rewriter, loc, *func,
+                                             ValueRange{result, input})
+                            .getResult()
+                      : input;
+    if (!result)
+      result = LLVM::ZeroOp::create(rewriter, loc, ptr);
+    result = truncateQueue(*this, rewriter, op, result,
+                           cast<sim::QueueType>(op.getType()));
+    if (!result)
+      return failure();
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+struct QueueResizeOpLowering : public QueueLowering<sim::QueueResizeOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueResizeOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto result = truncateQueue(*this, rewriter, op, adaptor.getInput(),
+                                cast<sim::QueueType>(op.getType()));
+    if (!result)
+      return failure();
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
+/// The elements of the array are added to the queue from the highest index to
+/// the lowest, which is the order of the elements in an unpacked array.
+struct QueueFromArrayOpLowering : public QueueLowering<sim::QueueFromArrayOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueFromArrayOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = ptrType();
+    auto func =
+        getFunc(rewriter, op, runtime::APICallbacks::symNameQueueFromArray,
+                {ptr, i32Type(), i32Type()}, ptr);
+    if (failed(func))
+      return failure();
+    auto arrayType = cast<hw::ArrayType>(op.getInput().getType());
+    auto [slot, arraySize] = allocElement(rewriter, loc, arrayType);
+    (void)arraySize;
+    LLVM::StoreOp::create(rewriter, loc, adaptor.getInput(), slot);
+    auto elementSize =
+        allocElement(rewriter, loc, arrayType.getElementType()).second;
+    auto count = constInt(rewriter, loc, i32Type(), arrayType.getNumElements());
+    Value result = LLVM::CallOp::create(rewriter, loc, *func,
+                                        ValueRange{slot, count, elementSize})
+                       .getResult();
+    result = truncateQueue(*this, rewriter, op, result,
+                           cast<sim::QueueType>(op.getType()));
+    if (!result)
+      return failure();
+    rewriter.replaceOp(op, result);
+    return success();
+  }
+};
+
 struct QueueCmpOpLowering : public QueueLowering<sim::QueueCmpOp> {
   using QueueLowering::QueueLowering;
   LogicalResult
@@ -3448,8 +3565,10 @@ void LowerArcToLLVMPass::runOnOperation() {
                QueuePushOpLowering<sim::QueuePushFrontOp, true>,
                QueuePopOpLowering<sim::QueuePopBackOp, false>,
                QueuePopOpLowering<sim::QueuePopFrontOp, true>,
-               QueueGetOpLowering, QueueDeleteOpLowering, QueueCmpOpLowering>(
-      converter, &getContext());
+               QueueGetOpLowering, QueueDeleteOpLowering, QueueCmpOpLowering,
+               QueueSliceOpLowering, QueueConcatOpLowering,
+               QueueResizeOpLowering, QueueFromArrayOpLowering>(converter,
+                                                                &getContext());
   patterns.add<QueueSetOpLowering<sim::QueueSetOp>>(
       converter, &getContext(), runtime::APICallbacks::symNameQueueSet);
   patterns.add<QueueSetOpLowering<sim::QueueInsertOp>>(
