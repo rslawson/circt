@@ -163,15 +163,25 @@ ARC_IR_EXPORT void arcRuntimeIR_readMem(const char *fileName, uint8_t *memory,
                                         int64_t startAddress,
                                         int64_t finishAddress);
 
-/// Open a file for writing, following the `$fopen` system function. A `mode`
-/// of -1 opens the file as a multichannel descriptor. Modes 1, 2, 4, and 5
-/// correspond to "w", "a", "w+", and "a+", respectively. Files cannot be opened
-/// for reading. Returns the file or multichannel descriptor, or 0 on failure.
+/// Open a file, following the `$fopen` system function. A `mode` of -1 opens
+/// the file as a multichannel descriptor. Modes 0 to 5 correspond to "r", "w",
+/// "a", "r+", "w+", and "a+", respectively. Files opened with "r+" can only be
+/// read from. Returns the file or multichannel descriptor, or 0 on failure.
 ARC_IR_EXPORT int32_t arcRuntimeIR_fopen(const char *fileName, int32_t mode);
 
 /// Close a file or multichannel descriptor, following the `$fclose` system
 /// task.
 ARC_IR_EXPORT void arcRuntimeIR_fclose(int32_t descriptor);
+
+/// Read binary data from a file into an integral value, following the
+/// `$fread` system function. Reads up to `numBits / 8` bytes, rounded up, most
+/// significant first, into `value`, an integer of `numBits` bits stored as 64
+/// bit words starting with the least significant one. Bytes beyond the end of
+/// the file are zero. Returns the number of bytes read, which is 0 at the end
+/// of the file or for an invalid descriptor, in which case `value` is left
+/// unmodified.
+ARC_IR_EXPORT int32_t arcRuntimeIR_fread(int32_t descriptor, uint64_t *value,
+                                         uint32_t numBits);
 
 /// Get the output stream for a file or multichannel descriptor. Writing to a
 /// closed or invalid descriptor discards the output. For multichannel

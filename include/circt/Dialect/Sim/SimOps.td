@@ -1556,6 +1556,22 @@ def SVFCloseOp : SimOp<"sv.fclose", [ProceduralOp]> {
   let assemblyFormat = "$fd attr-dict";
 }
 
+def SVFReadOp : SimOp<"sv.fread",
+    [ProceduralOp, AllTypesMatch<["value", "result"]>]> {
+  let summary = "Read binary data from a file into an integral value";
+  let description = [{
+    Implements the SystemVerilog `$fread` system function for integral
+    variables. Reads bytes from the file, most significant first, and returns
+    the number of bytes read and the resulting value. Bytes beyond the end of
+    the file are zero. If no byte could be read, the result is `value`.
+    See IEEE 1800-2017 § 21.3.4.4 "Reading binary data".
+  }];
+
+  let arguments = (ins I32:$fd, AnyInteger:$value);
+  let results = (outs I32:$count, AnyInteger:$result);
+  let assemblyFormat = "$fd `,` $value attr-dict `:` type($value)";
+}
+
 def SVChannelToOutputStreamOp : SimOp<"sv.channel_to_output_stream", [ProceduralOp]> {
   let summary = "Cast a SV file descriptor or multichannel descriptor to an output stream";
   let description = [{

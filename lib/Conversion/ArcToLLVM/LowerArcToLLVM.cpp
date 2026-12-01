@@ -2182,6 +2182,49 @@ struct SVFOpenOpLowering : public OpConversionPattern<sim::SVFOpenOp> {
   }
 };
 
+// Lowers `sim.sv.fread` to a call of the runtime library, which shifts the
+// bytes read into a copy of the value on the stack.
+struct SVFReadOpLowering : public OpConversionPattern<sim::SVFReadOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SVFReadOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto valueType = cast<IntegerType>(op.getValue().getType());
+    auto func =
+        LLVM::lookupOrCreateFn(rewriter, op->getParentOfType<ModuleOp>(),
+                               runtime::APICallbacks::symNameFread,
+                               {i32Type, ptrType, i32Type}, i32Type);
+    if (failed(func))
+      return failure();
+
+    // Store the value in 64 bit words on the stack.
+    unsigned numBits = valueType.getWidth();
+    auto numWords = std::max<int64_t>(llvm::divideCeil(numBits, 64), 1);
+    auto wordsType = rewriter.getIntegerType(numWords * 64);
+    auto one = LLVM::ConstantOp::create(rewriter, loc, i32Type,
+                                        rewriter.getI32IntegerAttr(1));
+    auto slot = LLVM::AllocaOp::create(rewriter, loc, ptrType, wordsType, one);
+    Value words = adaptor.getValue();
+    if (numBits != wordsType.getWidth())
+      words = LLVM::ZExtOp::create(rewriter, loc, wordsType, words);
+    LLVM::StoreOp::create(rewriter, loc, words, slot);
+
+    auto bits = LLVM::ConstantOp::create(rewriter, loc, i32Type,
+                                         rewriter.getI32IntegerAttr(numBits));
+    auto call = LLVM::CallOp::create(rewriter, loc, *func,
+                                     ValueRange{adaptor.getFd(), slot, bits});
+    Value value = LLVM::LoadOp::create(rewriter, loc, wordsType, slot);
+    if (numBits != wordsType.getWidth())
+      value = LLVM::TruncOp::create(rewriter, loc, valueType, value);
+    rewriter.replaceOp(op, {call.getResult(), value});
+    return success();
+  }
+};
+
 // Lowers `arc.dump_vars` to a call of the runtime library.
 struct DumpVarsOpLowering : public OpConversionPattern<arc::DumpVarsOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -3064,6 +3107,7 @@ void LowerArcToLLVMPass::runOnOperation() {
     CurrentTimeOpLowering,
     DumpVarsOpLowering,
     SVFOpenOpLowering,
+    SVFReadOpLowering,
     SVReadMemOpLowering,
     ArrayRefReadMemoryFileOpLowering,
     GetNextWakeupOpLowering,

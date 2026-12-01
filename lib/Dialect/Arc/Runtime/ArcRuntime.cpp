@@ -528,6 +528,8 @@ namespace {
 /// stdout and the remaining bits index into `channels`.
 struct FileTable {
   std::vector<std::unique_ptr<llvm::raw_fd_ostream>> files;
+  /// The files opened for reading, indexed like `files`.
+  std::vector<std::FILE *> inputs;
   std::array<std::unique_ptr<llvm::raw_fd_ostream>, 31> channels;
 };
 } // namespace
@@ -540,10 +542,33 @@ static FileTable &getFileTable() {
 static constexpr uint32_t kFileDescriptorBit = 0x80000000;
 static constexpr uint32_t kNumPredefinedFiles = 3;
 
+/// Allocate a file descriptor, reusing closed ones. Returns the index into the
+/// file table.
+static unsigned allocateFile(FileTable &table) {
+  unsigned index = 0;
+  while (index < table.files.size() &&
+         (table.files[index] || table.inputs[index]))
+    ++index;
+  if (index == table.files.size()) {
+    table.files.emplace_back();
+    table.inputs.push_back(nullptr);
+  }
+  return index;
+}
+
 int32_t arcRuntimeIR_fopen(const char *fileName, int32_t mode) {
-  // Reading files is not supported.
-  if (mode == 0 || mode == 3)
-    return 0;
+  auto &table = getFileTable();
+
+  // Files opened for reading, including "r+", are only read from.
+  if (mode == 0 || mode == 3) {
+    auto *file = std::fopen(fileName, "rb");
+    if (!file)
+      return 0;
+    auto index = allocateFile(table);
+    table.inputs[index] = file;
+    return kFileDescriptorBit | (index + kNumPredefinedFiles);
+  }
+
   auto flags = llvm::sys::fs::OF_None;
   if (mode == 2 || mode == 5)
     flags = llvm::sys::fs::OF_Append;
@@ -552,7 +577,6 @@ int32_t arcRuntimeIR_fopen(const char *fileName, int32_t mode) {
   if (ec)
     return 0;
 
-  auto &table = getFileTable();
   if (mode < 0) {
     // Allocate a channel of a multichannel descriptor.
     for (unsigned i = 0; i < table.channels.size(); ++i) {
@@ -564,14 +588,22 @@ int32_t arcRuntimeIR_fopen(const char *fileName, int32_t mode) {
     return 0;
   }
 
-  // Allocate a file descriptor, reusing closed ones.
-  unsigned index = 0;
-  while (index < table.files.size() && table.files[index])
-    ++index;
-  if (index == table.files.size())
-    table.files.emplace_back();
+  auto index = allocateFile(table);
   table.files[index] = std::move(stream);
   return kFileDescriptorBit | (index + kNumPredefinedFiles);
+}
+
+/// Get the file opened for reading for a descriptor, or null if the descriptor
+/// does not refer to a file opened for reading.
+static std::FILE *getInputFile(uint32_t descriptor) {
+  auto &table = getFileTable();
+  if (!(descriptor & kFileDescriptorBit))
+    return nullptr;
+  auto index = descriptor & ~kFileDescriptorBit;
+  if (index < kNumPredefinedFiles ||
+      index - kNumPredefinedFiles >= table.inputs.size())
+    return nullptr;
+  return table.inputs[index - kNumPredefinedFiles];
 }
 
 /// Get the stream slot of a descriptor, or null if the descriptor does not
@@ -592,8 +624,40 @@ static std::unique_ptr<llvm::raw_fd_ostream> *getFileSlot(uint32_t descriptor) {
 }
 
 void arcRuntimeIR_fclose(int32_t descriptor) {
+  if (auto *file = getInputFile(descriptor)) {
+    std::fclose(file);
+    auto &table = getFileTable();
+    table.inputs[(descriptor & ~kFileDescriptorBit) - kNumPredefinedFiles] =
+        nullptr;
+    return;
+  }
   if (auto *slot = getFileSlot(descriptor))
     slot->reset();
+}
+
+int32_t arcRuntimeIR_fread(int32_t descriptor, uint64_t *value,
+                           uint32_t numBits) {
+  auto *file = getInputFile(descriptor);
+  if (!file || numBits == 0)
+    return 0;
+  // The bytes are read most significant first. If the file ends early, the
+  // remaining bytes are zero, and if nothing could be read, the value is left
+  // unchanged.
+  unsigned numBytes = llvm::divideCeil(numBits, 8);
+  llvm::APInt result(numBytes * 8, 0);
+  int32_t count = 0;
+  for (; count < int32_t(numBytes); ++count) {
+    int byte = std::fgetc(file);
+    if (byte == EOF)
+      break;
+    result.insertBits(uint64_t(byte), (numBytes - 1 - count) * 8, 8);
+  }
+  if (count == 0)
+    return 0;
+  result = result.trunc(numBits);
+  for (unsigned i = 0, e = llvm::divideCeil(numBits, 64); i < e; ++i)
+    value[i] = result.getRawData()[i];
+  return count;
 }
 
 uint8_t *arcRuntimeIR_getFileStream(int32_t descriptor) {
@@ -656,6 +720,7 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_readMem,
                                              &arcRuntimeIR_fopen,
                                              &arcRuntimeIR_fclose,
+                                             &arcRuntimeIR_fread,
                                              &arcRuntimeIR_getFileStream,
                                              &arcRuntimeIR_flushStream,
                                              &arcRuntimeIR_flushAll,

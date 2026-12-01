@@ -4180,6 +4180,40 @@ Value Context::convertSystemCall(
     return moore::FOpenBIOp::create(builder, loc, filename, modeAttr);
   }
 
+  if (nameId == ksn::FRead) {
+    // Only reading into an integral variable is supported. The variable is
+    // passed in, since it is left unchanged if no byte could be read.
+    if (numArgs != 2)
+      return emitError(loc) << "unsupported `$fread` with start or count "
+                               "arguments",
+             Value{};
+    auto fd = convertRvalueExpression(
+        *args[1], moore::IntType::getInt(builder.getContext(), 32));
+    if (!fd)
+      return {};
+    // Slang emits output arguments as a `<lvalue> = EmptyArgument` assignment;
+    // unpack it to recover the lvalue that receives the data.
+    const auto *valueArg = args[0];
+    if (const auto *assign =
+            valueArg->as_if<slang::ast::AssignmentExpression>())
+      valueArg = &assign->left();
+    auto lvalue = convertLvalueExpression(*valueArg);
+    if (!lvalue)
+      return {};
+    auto valueType = dyn_cast<moore::IntType>(
+        cast<moore::RefType>(lvalue.getType()).getNestedType());
+    if (!valueType)
+      return emitError(loc) << "unsupported `$fread` into a non-integral "
+                               "variable",
+             Value{};
+    auto oldValue = moore::ReadOp::create(builder, loc, lvalue);
+    auto op = moore::FReadBIOp::create(
+        builder, loc, moore::IntType::getInt(builder.getContext(), 32),
+        valueType, fd, oldValue);
+    moore::BlockingAssignOp::create(builder, loc, lvalue, op.getResult());
+    return op.getCount();
+  }
+
   //===--------------------------------------------------------------------===//
   // Command Line Input System Functions
   //===--------------------------------------------------------------------===//

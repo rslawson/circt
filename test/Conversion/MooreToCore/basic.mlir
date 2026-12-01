@@ -2497,6 +2497,13 @@ func.func @FOpenWithMode(%arg0: !moore.string) {
   return
 }
 
+// CHECK-LABEL: func.func @FRead
+func.func @FRead(%arg0: !moore.i32, %arg1: !moore.l12) {
+  // CHECK: sim.sv.fread %arg0, %arg1 : i12
+  %count, %result = moore.builtin.fread %arg0, %arg1 : l12
+  return
+}
+
 // CHECK-LABEL: func.func @FClose
 func.func @FClose(%arg0: !moore.i32) {
   // CHECK: sim.sv.fclose %arg0

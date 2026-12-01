@@ -1089,6 +1089,7 @@ endfunction
 // CHECK-SAME: [[FD_INTEGER:%[^ ,]+]]: !moore.l32
 function void FileIOBuiltins(int fd_int, integer fd_integer);
   int fd;
+  logic [11:0] data;
 
   // CHECK: [[FNAME:%.+]] = moore.constant_string "file.txt" : i64
   // CHECK-NEXT: [[FNAME_S:%.+]] = moore.int_to_string [[FNAME]] : i64
@@ -1180,6 +1181,13 @@ function void FileIOBuiltins(int fd_int, integer fd_integer);
 
   // CHECK: moore.builtin.fflush
   $fflush();
+
+  // CHECK: [[FDVAL:%.+]] = moore.read {{%.+}} : ref<i32>
+  // CHECK-NEXT: [[OLD:%.+]] = moore.read [[DATA:%.+]] : ref<l12>
+  // CHECK-NEXT: [[COUNT:%.+]], [[NEW:%.+]] = moore.builtin.fread [[FDVAL]], [[OLD]] : l12
+  // CHECK-NEXT: moore.blocking_assign [[DATA]], [[NEW]] : l12
+  // CHECK: moore.blocking_assign {{%.+}}, [[COUNT]] : i32
+  fd = $fread(data, fd);
 endfunction
 
 // IEEE 1800-2017 § 21.3.2 "File output system tasks"

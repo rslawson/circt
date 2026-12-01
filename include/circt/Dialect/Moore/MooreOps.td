@@ -3438,6 +3438,22 @@ def FCloseBIOp : Builtin<"fclose"> {
   let assemblyFormat = "$fd attr-dict";
 }
 
+def FReadBIOp : Builtin<"fread", [AllTypesMatch<["value", "result"]>]> {
+  let summary = "Read binary data from a file into an integral value";
+  let description = [{
+    Reads bytes from a file, most significant first, into an integral value.
+    Returns the number of bytes read and the resulting value. Bytes beyond the
+    end of the file are zero. If no byte could be read, the result is `value`.
+    This corresponds to the `$fread` system function with an integral
+    variable.
+
+    See IEEE 1800-2017 § 21.3.4.4 "Reading binary data".
+  }];
+  let arguments = (ins TwoValuedI32:$fd, IntType:$value);
+  let results = (outs TwoValuedI32:$count, IntType:$result);
+  let assemblyFormat = "$fd `,` $value attr-dict `:` type($value)";
+}
+
 def MooreMemBaseBin : I32EnumAttrCase<"Binary", 0, "bin">;
 def MooreMemBaseHex : I32EnumAttrCase<"Hex", 1, "hex">;
 def MooreMemBaseAttr : I32EnumAttr<"MemBase",

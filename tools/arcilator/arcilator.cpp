@@ -401,6 +401,9 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
                               runtimeCallbacks.symNameFclose,
                               runtimeCallbacks.fnFclose);
     bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameFread,
+                              runtimeCallbacks.fnFread);
+    bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameGetFileStream,
                               runtimeCallbacks.fnGetFileStream);
     bindExecutionEngineSymbol(symbolMap, interner,
