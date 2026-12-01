@@ -982,3 +982,25 @@ hw.module @SelectedDelay(in %c: i1, in %v: i8) {
   }
   hw.output
 }
+
+// Signals declared in a process are moved to the module and passed to the
+// coroutine. They are reset to their initial value where they were declared.
+// CHECK-LABEL: arc.coroutine.define @LocalSignal.llhd.process
+// CHECK-SAME: (%arg0: !llhd.ref<i8>, %arg1: i8)
+// CHECK: [[INIT:%.+]] = hw.constant 3 : i8
+// CHECK: llhd.assign %arg0, [[INIT]] : i8
+// CHECK: llhd.drv %arg0, %arg1
+// CHECK-LABEL: hw.module @LocalSignal(
+// CHECK: [[ZERO:%.+]] = hw.constant 0 : i8
+// CHECK: [[SIG:%.+]] = llhd.sig [[ZERO]] : <i8>
+// CHECK: arc.coroutine.instance @LocalSignal.llhd.process([[SIG]], %v)
+hw.module @LocalSignal(in %v: i8) {
+  llhd.process {
+    %c3 = hw.constant 3 : i8
+    %x = llhd.sig name "x" %c3 : <i8>
+    %t = llhd.constant_time <0ns, 0d>
+    llhd.drv %x, %v after %t : i8
+    llhd.halt
+  }
+  hw.output
+}

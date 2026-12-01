@@ -105,6 +105,7 @@ private:
   void replaceUnreachables();
   void forwardStaticArguments();
   void duplicateStaticArgumentBlocks();
+  void hoistLocalSignals();
   void splitSelectedDelays();
   LogicalResult expandCoroutineCalls();
   void collectCaptures();
@@ -345,6 +346,44 @@ void ProcessLowering::splitSelectedDelays() {
     driveOp.erase();
     if (selectOp->use_empty())
       selectOp.erase();
+  }
+}
+
+/// Move signals declared in the body of a process to the enclosing module,
+/// such that they are passed to the coroutine like other signals. Coroutines
+/// do not support signals of their own. Such signals remain if Mem2Reg cannot
+/// promote them, for example if they are driven through a dynamic part-select.
+/// Since only one activation of a process exists at a time, this does not
+/// change the behavior: the signal is reset to its initial value where it was
+/// declared.
+void ProcessLowering::hoistLocalSignals() {
+  if (!processOp)
+    return;
+  SmallVector<llhd::SignalOp> signalOps;
+  getBody().walk([&](llhd::SignalOp op) { signalOps.push_back(op); });
+  for (auto signalOp : signalOps) {
+    auto loc = signalOp.getLoc();
+    auto type = signalOp.getType().getNestedType();
+    auto width = hw::getBitWidth(type);
+    if (width < 0)
+      continue;
+    OpBuilder moduleBuilder(processOp);
+    auto zero = [&](OpBuilder &builder) -> Value {
+      Value value = hw::ConstantOp::create(builder, loc, APInt::getZero(width));
+      if (value.getType() != type)
+        value = hw::BitcastOp::create(builder, loc, type, value);
+      return value;
+    };
+    auto newSignal =
+        llhd::SignalOp::create(moduleBuilder, loc, signalOp.getType(),
+                               signalOp.getNameAttr(), zero(moduleBuilder));
+    OpBuilder builder(signalOp);
+    Value init = signalOp.getInit();
+    if (!init)
+      init = zero(builder);
+    llhd::AssignOp::create(builder, loc, newSignal, init, Value{});
+    signalOp.replaceAllUsesWith(newSignal.getResult());
+    signalOp.erase();
   }
 }
 
@@ -1028,6 +1067,7 @@ LogicalResult ProcessLowering::run() {
   duplicateStaticArgumentBlocks();
   forwardStaticArguments();
   splitSelectedDelays();
+  hoistLocalSignals();
   replaceUnreachables();
   if (failed(expandCoroutineCalls()))
     return failure();
