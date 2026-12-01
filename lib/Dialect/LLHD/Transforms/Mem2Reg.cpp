@@ -206,8 +206,9 @@ static std::optional<unsigned> getPromotableSlotBitWidth(Type type) {
 }
 
 static bool isPromotableSlotType(Type type) {
-  // Dynamic strings have the empty string as their default value.
-  if (isa<sim::DynamicStringType>(type))
+  // Dynamic strings and queues have the empty string and queue as their
+  // default value.
+  if (isa<sim::DynamicStringType, sim::QueueType>(type))
     return true;
   auto bitWidth = getPromotableSlotBitWidth(type);
   return bitWidth && *bitWidth <= IntegerType::kMaxWidth;
@@ -216,6 +217,8 @@ static bool isPromotableSlotType(Type type) {
 static Value createZeroValue(OpBuilder &builder, Location loc, Type type) {
   if (isa<sim::DynamicStringType>(type))
     return sim::StringConstantOp::create(builder, loc, type, "");
+  if (isa<sim::QueueType>(type))
+    return sim::QueueEmptyOp::create(builder, loc, type);
   if (isa<FloatType>(type))
     return arith::ConstantOp::create(builder, loc, builder.getZeroAttr(type));
 

@@ -90,6 +90,19 @@ struct APICallbacks {
   void *(*fnAssocReadMem)(void *array, const char *fileName, uint32_t keyBits,
                           uint32_t valueBits, uint8_t isBinary,
                           int64_t startAddress, int64_t finishAddress);
+  int64_t (*fnQueueSize)(const void *queue);
+  void *(*fnQueuePush)(const void *queue, const void *element,
+                       uint32_t elementSize, uint8_t front);
+  void *(*fnQueuePop)(const void *queue, void *element, uint32_t elementSize,
+                      uint8_t front);
+  void (*fnQueueGet)(const void *queue, int32_t index, void *element,
+                     uint32_t elementSize);
+  void *(*fnQueueSet)(const void *queue, int32_t index, const void *element,
+                      uint32_t elementSize);
+  void *(*fnQueueInsert)(const void *queue, int32_t index, const void *element,
+                         uint32_t elementSize);
+  void *(*fnQueueDelete)(const void *queue, int32_t index);
+  uint8_t (*fnQueueEqual)(const void *lhs, const void *rhs);
 
   static constexpr char symNameAllocInstance[] = "arcRuntimeIR_allocInstance";
   static constexpr char symNameDeleteInstance[] = "arcRuntimeIR_deleteInstance";
@@ -144,6 +157,14 @@ struct APICallbacks {
   static constexpr char symNameAssocPrev[] = "arcRuntimeIR_assocPrev";
   static constexpr char symNameAssocEqual[] = "arcRuntimeIR_assocEqual";
   static constexpr char symNameAssocReadMem[] = "arcRuntimeIR_assocReadMem";
+  static constexpr char symNameQueueSize[] = "arcRuntimeIR_queueSize";
+  static constexpr char symNameQueuePush[] = "arcRuntimeIR_queuePush";
+  static constexpr char symNameQueuePop[] = "arcRuntimeIR_queuePop";
+  static constexpr char symNameQueueGet[] = "arcRuntimeIR_queueGet";
+  static constexpr char symNameQueueSet[] = "arcRuntimeIR_queueSet";
+  static constexpr char symNameQueueInsert[] = "arcRuntimeIR_queueInsert";
+  static constexpr char symNameQueueDelete[] = "arcRuntimeIR_queueDelete";
+  static constexpr char symNameQueueEqual[] = "arcRuntimeIR_queueEqual";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

@@ -2,6 +2,7 @@ set(ArcRuntimeLibSources
   ArcRuntime.cpp
   AssocArrays.cpp
   ModelInstance.cpp
+  Queues.cpp
   TraceEncoder.cpp
   VCDTraceEncoder.cpp
 )

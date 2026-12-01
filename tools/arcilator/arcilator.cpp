@@ -500,6 +500,30 @@ static void bindArcRuntimeSymbols(ExecutionEngine &executionEngine) {
     bindExecutionEngineSymbol(symbolMap, interner,
                               runtimeCallbacks.symNameAssocReadMem,
                               runtimeCallbacks.fnAssocReadMem);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueSize,
+                              runtimeCallbacks.fnQueueSize);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueuePush,
+                              runtimeCallbacks.fnQueuePush);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueuePop,
+                              runtimeCallbacks.fnQueuePop);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueGet,
+                              runtimeCallbacks.fnQueueGet);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueSet,
+                              runtimeCallbacks.fnQueueSet);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueInsert,
+                              runtimeCallbacks.fnQueueInsert);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueDelete,
+                              runtimeCallbacks.fnQueueDelete);
+    bindExecutionEngineSymbol(symbolMap, interner,
+                              runtimeCallbacks.symNameQueueEqual,
+                              runtimeCallbacks.fnQueueEqual);
     return symbolMap;
   });
 }

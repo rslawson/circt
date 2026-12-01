@@ -3049,7 +3049,24 @@ struct QueueSizeBIOpConversion : public OpConversionPattern<QueueSizeBIOp> {
   LogicalResult
   matchAndRewrite(QueueSizeBIOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    rewriter.replaceOpWithNewOp<sim::QueueSizeOp>(op, adaptor.getQueue());
+    // `sim.queue.size` returns a 64-bit size, which may be wider or narrower
+    // than the result.
+    Value size =
+        sim::QueueSizeOp::create(rewriter, op.getLoc(), adaptor.getQueue());
+    auto resultType = dyn_cast_or_null<IntegerType>(
+        typeConverter->convertType(op.getResult().getType()));
+    if (!resultType)
+      return failure();
+    unsigned width = resultType.getWidth();
+    if (width < 64)
+      size = comb::ExtractOp::create(rewriter, op.getLoc(), size, 0, width);
+    else if (width > 64)
+      size = comb::ConcatOp::create(
+          rewriter, op.getLoc(),
+          hw::ConstantOp::create(rewriter, op.getLoc(),
+                                 APInt::getZero(width - 64)),
+          size);
+    rewriter.replaceOp(op, size);
     return success();
   }
 };

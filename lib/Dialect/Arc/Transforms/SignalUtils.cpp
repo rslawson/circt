@@ -225,7 +225,8 @@ bool signals::isSupportedType(Type type) {
   while (!worklist.empty()) {
     auto current = worklist.pop_back_val();
     if (hasBitRepresentation(current) ||
-        isa<sim::DynamicStringType, sim::AssocArrayType>(current))
+        isa<sim::DynamicStringType, sim::AssocArrayType, sim::QueueType>(
+            current))
       continue;
     // Structs containing values without a bit representation, such as
     // strings, are compared field by field.
@@ -245,7 +246,8 @@ bool signals::isSupportedType(Type type) {
 }
 
 bool signals::isOpaque(Type type) {
-  return isa<FloatType, sim::DynamicStringType, sim::AssocArrayType>(type) ||
+  return isa<FloatType, sim::DynamicStringType, sim::AssocArrayType,
+             sim::QueueType>(type) ||
          !hasBitRepresentation(type);
 }
 
@@ -388,6 +390,9 @@ Value signals::emitChanged(OpBuilder &builder, Location loc, Value lhs,
                                       lhs, rhs);
     // Every update of an associative array produces a new handle, so comparing
     // the handles detects changes without comparing the contents.
+    if (isa<sim::QueueType>(lhs.getType()))
+      return sim::QueueCmpOp::create(builder, loc, sim::UArrayCmpPredicate::ne,
+                                     lhs, rhs);
     if (isa<sim::AssocArrayType>(lhs.getType()))
       return comb::XorOp::create(
           builder, loc,

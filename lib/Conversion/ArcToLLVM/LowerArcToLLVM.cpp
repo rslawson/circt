@@ -1666,6 +1666,221 @@ emitReadMemCall(ConversionPatternRewriter &rewriter, Operation *op,
 }
 
 //===----------------------------------------------------------------------===//
+// Queue Lowering
+//===----------------------------------------------------------------------===//
+
+// Queues are pointers to immutable lists managed by the runtime library, with
+// null as the empty queue. Elements are passed through stack slots holding
+// their in-memory representation. See `Queues.cpp` in the runtime library.
+
+namespace {
+/// Helpers shared by the queue lowerings.
+template <typename OpTy>
+struct QueueLowering : public OpConversionPattern<OpTy> {
+  using OpConversionPattern<OpTy>::OpConversionPattern;
+  using OpAdaptor = typename OpConversionPattern<OpTy>::OpAdaptor;
+
+  Type ptrType() const {
+    return LLVM::LLVMPointerType::get(this->getContext());
+  }
+  Type i32Type() const { return IntegerType::get(this->getContext(), 32); }
+  Type i8Type() const { return IntegerType::get(this->getContext(), 8); }
+
+  FailureOr<LLVM::LLVMFuncOp> getFunc(OpBuilder &builder, Operation *op,
+                                      StringRef name, ArrayRef<Type> argTypes,
+                                      Type resultType) const {
+    return LLVM::lookupOrCreateFn(builder, op->getParentOfType<ModuleOp>(),
+                                  name, argTypes, resultType);
+  }
+
+  Value constInt(OpBuilder &builder, Location loc, Type type,
+                 int64_t value) const {
+    return LLVM::ConstantOp::create(builder, loc, type,
+                                    builder.getIntegerAttr(type, value));
+  }
+
+  /// Allocate a stack slot for an element of the given IR type, and return the
+  /// slot and its size in bytes.
+  std::pair<Value, Value> allocElement(OpBuilder &builder, Location loc,
+                                       Type type) const {
+    auto llvmType = this->getTypeConverter()->convertType(type);
+    auto slot = LLVM::AllocaOp::create(builder, loc, ptrType(), llvmType,
+                                       constInt(builder, loc, i32Type(), 1));
+    auto null = LLVM::ZeroOp::create(builder, loc, ptrType());
+    auto end = LLVM::GEPOp::create(builder, loc, ptrType(), llvmType, null,
+                                   ArrayRef<LLVM::GEPArg>{1});
+    Value size = LLVM::PtrToIntOp::create(builder, loc, i32Type(), end);
+    return {slot, size};
+  }
+};
+
+struct QueueEmptyOpLowering : public QueueLowering<sim::QueueEmptyOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueEmptyOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<LLVM::ZeroOp>(op, ptrType());
+    return success();
+  }
+};
+
+struct QueueSizeOpLowering : public QueueLowering<sim::QueueSizeOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueSizeOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameQueueSize,
+                        {ptrType()}, rewriter.getI64Type());
+    if (failed(func))
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, *func,
+                                              ValueRange{adaptor.getQueue()});
+    return success();
+  }
+};
+
+template <typename OpTy, bool front>
+struct QueuePushOpLowering : public QueueLowering<OpTy> {
+  using QueueLowering<OpTy>::QueueLowering;
+  using OpAdaptor = typename QueueLowering<OpTy>::OpAdaptor;
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = this->ptrType();
+    auto func =
+        this->getFunc(rewriter, op, runtime::APICallbacks::symNameQueuePush,
+                      {ptr, ptr, this->i32Type(), this->i8Type()}, ptr);
+    if (failed(func))
+      return failure();
+    auto [slot, size] =
+        this->allocElement(rewriter, loc, op.getElement().getType());
+    LLVM::StoreOp::create(rewriter, loc, adaptor.getElement(), slot);
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, *func,
+        ValueRange{adaptor.getQueue(), slot, size,
+                   this->constInt(rewriter, loc, this->i8Type(), front)});
+    return success();
+  }
+};
+
+template <typename OpTy, bool front>
+struct QueuePopOpLowering : public QueueLowering<OpTy> {
+  using QueueLowering<OpTy>::QueueLowering;
+  using OpAdaptor = typename QueueLowering<OpTy>::OpAdaptor;
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = this->ptrType();
+    auto func =
+        this->getFunc(rewriter, op, runtime::APICallbacks::symNameQueuePop,
+                      {ptr, ptr, this->i32Type(), this->i8Type()}, ptr);
+    if (failed(func))
+      return failure();
+    auto elementType = op.getPopped().getType();
+    auto [slot, size] = this->allocElement(rewriter, loc, elementType);
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getQueue(), slot, size,
+                   this->constInt(rewriter, loc, this->i8Type(), front)});
+    Value element = LLVM::LoadOp::create(
+        rewriter, loc, this->getTypeConverter()->convertType(elementType),
+        slot);
+    rewriter.replaceOp(op, {call.getResult(), element});
+    return success();
+  }
+};
+
+struct QueueGetOpLowering : public QueueLowering<sim::QueueGetOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueGetOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = ptrType();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameQueueGet,
+                        {ptr, i32Type(), ptr, i32Type()},
+                        LLVM::LLVMVoidType::get(getContext()));
+    if (failed(func))
+      return failure();
+    auto [slot, size] = allocElement(rewriter, loc, op.getType());
+    LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getQueue(), adaptor.getIndex(), slot, size});
+    rewriter.replaceOpWithNewOp<LLVM::LoadOp>(
+        op, getTypeConverter()->convertType(op.getType()), slot);
+    return success();
+  }
+};
+
+template <typename OpTy>
+struct QueueSetOpLowering : public QueueLowering<OpTy> {
+  QueueSetOpLowering(const TypeConverter &converter, MLIRContext *context,
+                     StringRef symbolName)
+      : QueueLowering<OpTy>(converter, context), symbolName(symbolName) {}
+  using OpAdaptor = typename QueueLowering<OpTy>::OpAdaptor;
+  LogicalResult
+  matchAndRewrite(OpTy op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = this->ptrType();
+    auto func =
+        this->getFunc(rewriter, op, symbolName,
+                      {ptr, this->i32Type(), ptr, this->i32Type()}, ptr);
+    if (failed(func))
+      return failure();
+    auto [slot, size] =
+        this->allocElement(rewriter, loc, op.getItem().getType());
+    LLVM::StoreOp::create(rewriter, loc, adaptor.getItem(), slot);
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, *func,
+        ValueRange{adaptor.getQueue(), adaptor.getIndex(), slot, size});
+    return success();
+  }
+  StringRef symbolName;
+};
+
+struct QueueDeleteOpLowering : public QueueLowering<sim::QueueDeleteOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueDeleteOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptr = ptrType();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameQueueDelete,
+                        {ptr, i32Type()}, ptr);
+    if (failed(func))
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, *func, ValueRange{adaptor.getQueue(), adaptor.getIndex()});
+    return success();
+  }
+};
+
+struct QueueCmpOpLowering : public QueueLowering<sim::QueueCmpOp> {
+  using QueueLowering::QueueLowering;
+  LogicalResult
+  matchAndRewrite(sim::QueueCmpOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptr = ptrType();
+    auto func = getFunc(rewriter, op, runtime::APICallbacks::symNameQueueEqual,
+                        {ptr, ptr}, i8Type());
+    if (failed(func))
+      return failure();
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func, ValueRange{adaptor.getLhs(), adaptor.getRhs()});
+    auto pred = op.getPredicate() == sim::UArrayCmpPredicate::eq
+                    ? LLVM::ICmpPredicate::ne
+                    : LLVM::ICmpPredicate::eq;
+    rewriter.replaceOpWithNewOp<LLVM::ICmpOp>(
+        op, pred, call.getResult(), constInt(rewriter, loc, i8Type(), 0));
+    return success();
+  }
+};
+} // namespace
+
+//===----------------------------------------------------------------------===//
 // Associative Array Lowering
 //===----------------------------------------------------------------------===//
 
@@ -3074,6 +3289,11 @@ void LowerArcToLLVMPass::runOnOperation() {
   converter.addConversion([&](sim::AssocArrayType type) {
     return LLVM::LLVMPointerType::get(type.getContext());
   });
+  // Queues are represented as a pointer to a list managed by the runtime
+  // library. A null pointer represents the empty queue.
+  converter.addConversion([&](sim::QueueType type) {
+    return LLVM::LLVMPointerType::get(type.getContext());
+  });
   converter.addConversion([&](ContextType type) {
     return LLVM::LLVMPointerType::get(type.getContext());
   });
@@ -3196,6 +3416,17 @@ void LowerArcToLLVMPass::runOnOperation() {
                SimPrintFormattedProcOpLowering, StringConstantOpLowering,
                FormatToStringOpLowering, StringConcatOpLowering>(
       converter, &getContext(), stringCache);
+  patterns.add<QueueEmptyOpLowering, QueueSizeOpLowering,
+               QueuePushOpLowering<sim::QueuePushBackOp, false>,
+               QueuePushOpLowering<sim::QueuePushFrontOp, true>,
+               QueuePopOpLowering<sim::QueuePopBackOp, false>,
+               QueuePopOpLowering<sim::QueuePopFrontOp, true>,
+               QueueGetOpLowering, QueueDeleteOpLowering, QueueCmpOpLowering>(
+      converter, &getContext());
+  patterns.add<QueueSetOpLowering<sim::QueueSetOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameQueueSet);
+  patterns.add<QueueSetOpLowering<sim::QueueInsertOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameQueueInsert);
   patterns.add<AssocArrayEmptyOpLowering, AssocArrayGetOpLowering,
                AssocArrayDeleteOpLowering, AssocArrayExistsOpLowering,
                AssocArraySizeOpLowering, AssocArrayCmpOpLowering,

@@ -1100,6 +1100,31 @@ hw.module @DynamicStringSlot(in %u: !sim.dstring, in %q: i1) {
 }
 
 func.func private @use_dstring(%arg0: !sim.dstring)
+
+// Signals of queues are promoted, with the empty queue as the value on paths
+// without a drive.
+// CHECK-LABEL: @QueueSlot
+hw.module @QueueSlot(in %v: i8, in %q: i1) {
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.sig
+    // CHECK: [[EMPTY:%.+]] = sim.queue.empty
+    // CHECK: [[PUSH:%.+]] = sim.queue.push_back %v into [[EMPTY]]
+    // CHECK: [[MUX:%.+]] = comb.mux %q, [[PUSH]], [[EMPTY]]
+    // CHECK: call @use_queue([[MUX]])
+    %0 = sim.queue.empty : <i8, 0>
+    %s = llhd.sig %0 : <!sim.queue<i8, 0>>
+    %1 = llhd.prb %s : !sim.queue<i8, 0>
+    %2 = sim.queue.push_back %v into %1 : <i8, 0>
+    %3 = comb.mux %q, %2, %1 : !sim.queue<i8, 0>
+    llhd.assign %s, %3 : !sim.queue<i8, 0>
+    %4 = llhd.prb %s : !sim.queue<i8, 0>
+    func.call @use_queue(%4) : (!sim.queue<i8, 0>) -> ()
+    llhd.halt
+  }
+}
+
+func.func private @use_queue(%arg0: !sim.queue<i8, 0>)
 // References to global signals do not change across waits and are not
 // captured as block arguments.
 llhd.global_signal @AssertionsEnabled : i1

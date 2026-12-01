@@ -329,6 +329,52 @@ ARC_IR_EXPORT int32_t arcRuntimeIR_assocFirst(const void *array, uint64_t *key,
 ARC_IR_EXPORT int32_t arcRuntimeIR_assocLast(const void *array, uint64_t *key,
                                              uint32_t keyBits);
 
+//===----------------------------------------------------------------------===//
+// Queues
+//===----------------------------------------------------------------------===//
+
+// A queue is a pointer to an immutable list of elements managed by the runtime
+// library, where null is the empty queue. Elements are passed as the bytes of
+// their in-memory representation, `elementSize` bytes each. Updates return a
+// new queue. See `Queues.cpp`.
+
+/// Return the number of elements of a queue.
+ARC_IR_EXPORT int64_t arcRuntimeIR_queueSize(const void *queue);
+
+/// Return a queue with an element added at the front or back.
+ARC_IR_EXPORT void *arcRuntimeIR_queuePush(const void *queue,
+                                           const void *element,
+                                           uint32_t elementSize, uint8_t front);
+
+/// Return a queue with the front or back element removed, which is stored in
+/// `element`. An empty queue stores zero.
+ARC_IR_EXPORT void *arcRuntimeIR_queuePop(const void *queue, void *element,
+                                          uint32_t elementSize, uint8_t front);
+
+/// Store the element at an index of a queue in `element`, or zero if the
+/// index is out of bounds.
+ARC_IR_EXPORT void arcRuntimeIR_queueGet(const void *queue, int32_t index,
+                                         void *element, uint32_t elementSize);
+
+/// Return a queue with the element at an index replaced. Out of bounds indices
+/// leave the queue unchanged.
+ARC_IR_EXPORT void *arcRuntimeIR_queueSet(const void *queue, int32_t index,
+                                          const void *element,
+                                          uint32_t elementSize);
+
+/// Return a queue with an element inserted before an index. Out of bounds
+/// indices leave the queue unchanged.
+ARC_IR_EXPORT void *arcRuntimeIR_queueInsert(const void *queue, int32_t index,
+                                             const void *element,
+                                             uint32_t elementSize);
+
+/// Return a queue with the element at an index removed. Out of bounds indices
+/// leave the queue unchanged.
+ARC_IR_EXPORT void *arcRuntimeIR_queueDelete(const void *queue, int32_t index);
+
+/// Return 1 if two queues hold the same elements, and 0 otherwise.
+ARC_IR_EXPORT uint8_t arcRuntimeIR_queueEqual(const void *lhs, const void *rhs);
+
 /// Store the smallest key greater than `key` in `nextKey`. Returns 0 if there
 /// is no such key, and 1 otherwise.
 ARC_IR_EXPORT int32_t arcRuntimeIR_assocNext(const void *array,
