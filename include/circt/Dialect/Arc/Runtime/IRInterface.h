@@ -173,6 +173,11 @@ ARC_IR_EXPORT int32_t arcRuntimeIR_fopen(const char *fileName, int32_t mode);
 /// task.
 ARC_IR_EXPORT void arcRuntimeIR_fclose(int32_t descriptor);
 
+/// Execute a command in the shell, following the `$system` system function.
+/// Returns the command's exit status, or whether a shell is available if the
+/// command is empty.
+ARC_IR_EXPORT int32_t arcRuntimeIR_system(const char *command);
+
 /// Read binary data from a file into an integral value, following the
 /// `$fread` system function. Reads up to `numBits / 8` bytes, rounded up, most
 /// significant first, into `value`, an integer of `numBits` bits stored as 64

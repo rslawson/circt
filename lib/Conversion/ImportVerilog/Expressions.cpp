@@ -4257,6 +4257,22 @@ Value Context::convertSystemCall(
     return moore::FOpenBIOp::create(builder, loc, filename, modeAttr);
   }
 
+  if (nameId == ksn::System) {
+    // `$system` without a command only checks whether a shell is available.
+    Value command;
+    if (numArgs == 0) {
+      command = moore::ConstantStringOp::create(
+          builder, loc, moore::IntType::getInt(getContext(), 8), "");
+      command = moore::IntToStringOp::create(builder, loc, command);
+    } else {
+      command = convertRvalueExpression(*args[0],
+                                        moore::StringType::get(getContext()));
+      if (!command)
+        return {};
+    }
+    return moore::SystemBIOp::create(builder, loc, command);
+  }
+
   if (nameId == ksn::FRead) {
     // Only reading into an integral variable is supported. The variable is
     // passed in, since it is left unchanged if no byte could be read.

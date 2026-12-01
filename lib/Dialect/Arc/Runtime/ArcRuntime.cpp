@@ -39,6 +39,9 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdlib>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -635,6 +638,20 @@ void arcRuntimeIR_fclose(int32_t descriptor) {
     slot->reset();
 }
 
+int32_t arcRuntimeIR_system(const char *command) {
+  // Flush the simulation's output first, such that it appears before the
+  // command's output.
+  arcRuntimeIR_flushAll();
+  if (!command || !*command)
+    return std::system(nullptr) != 0;
+  int status = std::system(command);
+#ifndef _WIN32
+  if (status != -1 && WIFEXITED(status))
+    return WEXITSTATUS(status);
+#endif
+  return status;
+}
+
 int32_t arcRuntimeIR_fread(int32_t descriptor, uint64_t *value,
                            uint32_t numBits) {
   auto *file = getInputFile(descriptor);
@@ -721,6 +738,7 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_fopen,
                                              &arcRuntimeIR_fclose,
                                              &arcRuntimeIR_fread,
+                                             &arcRuntimeIR_system,
                                              &arcRuntimeIR_getFileStream,
                                              &arcRuntimeIR_flushStream,
                                              &arcRuntimeIR_flushAll,

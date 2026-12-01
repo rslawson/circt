@@ -3438,6 +3438,18 @@ def FCloseBIOp : Builtin<"fclose"> {
   let assemblyFormat = "$fd attr-dict";
 }
 
+def SystemBIOp : Builtin<"system"> {
+  let summary = "Execute a shell command";
+  let description = [{
+    Executes a command in the operating system's shell and returns its exit
+    status. This corresponds to the `$system` system function, which is not
+    part of IEEE 1800 but supported by most simulators.
+  }];
+  let arguments = (ins StringType:$command);
+  let results = (outs TwoValuedI32:$status);
+  let assemblyFormat = "$command attr-dict";
+}
+
 def FReadBIOp : Builtin<"fread", [AllTypesMatch<["value", "result"]>]> {
   let summary = "Read binary data from a file into an integral value";
   let description = [{

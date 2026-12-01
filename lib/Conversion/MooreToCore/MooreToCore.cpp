@@ -3639,6 +3639,18 @@ struct PlusArgsValueBIOpConversion
   }
 };
 
+struct SystemBIOpConversion : public OpConversionPattern<SystemBIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(SystemBIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::SystemOp>(op, rewriter.getI32Type(),
+                                               adaptor.getCommand());
+    return success();
+  }
+};
+
 struct FReadBIOpConversion : public OpConversionPattern<FReadBIOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -4459,6 +4471,7 @@ static void populateOpConversion(ConversionPatternSet &patterns,
     FOpenBIOpConversion,
     FCloseBIOpConversion,
     FReadBIOpConversion,
+    SystemBIOpConversion,
     FFlushBIOpConversion,
     ReadMemBIOpConversion,
 

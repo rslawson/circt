@@ -1912,3 +1912,19 @@ module ReadMemBuiltins;
     $readmemh("mem.data", mem, startDyn, finishDyn);
   end
 endmodule
+
+// CHECK-LABEL: func.func private @SystemBuiltin(
+function int SystemBuiltin(string cmd);
+  // CHECK: [[STATUS:%.+]] = moore.builtin.system %arg0
+  // CHECK: return [[STATUS]]
+  return $system(cmd);
+endfunction
+
+// `$strobe` and `$fstrobe` are approximated by `$display` and `$fdisplay`.
+// CHECK-LABEL: func.func private @StrobeBuiltins(
+function void StrobeBuiltins(int fd, int x);
+  // CHECK: moore.builtin.display
+  $strobe("%d", x);
+  // CHECK: moore.builtin.fdisplay
+  $fstrobe(fd, "%d", x);
+endfunction

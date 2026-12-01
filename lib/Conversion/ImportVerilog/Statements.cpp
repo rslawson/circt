@@ -1621,6 +1621,46 @@ struct StmtVisitor {
     case ksn::FWrite:
       isFDisplay = true;
       break;
+    // `$strobe` and `$fstrobe` print at the end of the time step, which is
+    // approximated by printing immediately, like `$display` and `$fdisplay`.
+    case ksn::Strobe:
+      isDisplay = true;
+      appendNewline = true;
+      break;
+    case ksn::StrobeB:
+      isDisplay = true;
+      appendNewline = true;
+      defaultFormat = IntFormat::Binary;
+      break;
+    case ksn::StrobeO:
+      isDisplay = true;
+      appendNewline = true;
+      defaultFormat = IntFormat::Octal;
+      break;
+    case ksn::StrobeH:
+      isDisplay = true;
+      appendNewline = true;
+      defaultFormat = IntFormat::HexLower;
+      break;
+    case ksn::FStrobe:
+      isFDisplay = true;
+      appendNewline = true;
+      break;
+    case ksn::FStrobeB:
+      isFDisplay = true;
+      appendNewline = true;
+      defaultFormat = IntFormat::Binary;
+      break;
+    case ksn::FStrobeO:
+      isFDisplay = true;
+      appendNewline = true;
+      defaultFormat = IntFormat::Octal;
+      break;
+    case ksn::FStrobeH:
+      isFDisplay = true;
+      appendNewline = true;
+      defaultFormat = IntFormat::HexLower;
+      break;
     case ksn::FWriteB:
       isFDisplay = true;
       defaultFormat = IntFormat::Binary;

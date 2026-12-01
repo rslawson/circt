@@ -1556,6 +1556,18 @@ def SVFCloseOp : SimOp<"sv.fclose", [ProceduralOp]> {
   let assemblyFormat = "$fd attr-dict";
 }
 
+def SystemOp : SimOp<"system", [ProceduralOp]> {
+  let summary = "Execute a shell command";
+  let description = [{
+    Executes a command in the operating system's shell and returns its exit
+    status. Implements the `$system` system function supported by most
+    SystemVerilog simulators.
+  }];
+  let arguments = (ins DynamicStringType:$command);
+  let results = (outs I32:$status);
+  let assemblyFormat = "$command attr-dict";
+}
+
 def SVFReadOp : SimOp<"sv.fread",
     [ProceduralOp, AllTypesMatch<["value", "result"]>]> {
   let summary = "Read binary data from a file into an integral value";

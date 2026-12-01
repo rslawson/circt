@@ -2182,6 +2182,25 @@ struct SVFOpenOpLowering : public OpConversionPattern<sim::SVFOpenOp> {
   }
 };
 
+// Lowers `sim.system` to a call of the runtime library.
+struct SystemOpLowering : public OpConversionPattern<sim::SystemOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SystemOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, op->getParentOfType<ModuleOp>(),
+        runtime::APICallbacks::symNameSystem, {ptrType}, rewriter.getI32Type());
+    if (failed(func))
+      return failure();
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(op, *func,
+                                              ValueRange{adaptor.getCommand()});
+    return success();
+  }
+};
+
 // Lowers `sim.sv.fread` to a call of the runtime library, which shifts the
 // bytes read into a copy of the value on the stack.
 struct SVFReadOpLowering : public OpConversionPattern<sim::SVFReadOp> {
@@ -3108,6 +3127,7 @@ void LowerArcToLLVMPass::runOnOperation() {
     DumpVarsOpLowering,
     SVFOpenOpLowering,
     SVFReadOpLowering,
+    SystemOpLowering,
     SVReadMemOpLowering,
     ArrayRefReadMemoryFileOpLowering,
     GetNextWakeupOpLowering,

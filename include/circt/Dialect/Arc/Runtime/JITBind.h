@@ -49,6 +49,7 @@ struct APICallbacks {
   int32_t (*fnFopen)(const char *fileName, int32_t mode);
   void (*fnFclose)(int32_t descriptor);
   int32_t (*fnFread)(int32_t descriptor, uint64_t *value, uint32_t numBits);
+  int32_t (*fnSystem)(const char *command);
   uint8_t *(*fnGetFileStream)(int32_t descriptor);
   void (*fnFlushStream)(uint8_t *stream);
   void (*fnFlushAll)();
@@ -105,6 +106,7 @@ struct APICallbacks {
   static constexpr char symNameFopen[] = "arcRuntimeIR_fopen";
   static constexpr char symNameFclose[] = "arcRuntimeIR_fclose";
   static constexpr char symNameFread[] = "arcRuntimeIR_fread";
+  static constexpr char symNameSystem[] = "arcRuntimeIR_system";
   static constexpr char symNameGetFileStream[] = "arcRuntimeIR_getFileStream";
   static constexpr char symNameFlushStream[] = "arcRuntimeIR_flushStream";
   static constexpr char symNameFlushAll[] = "arcRuntimeIR_flushAll";
