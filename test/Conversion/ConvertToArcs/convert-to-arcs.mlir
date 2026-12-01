@@ -509,3 +509,23 @@ hw.module @Delay(in %a : i42, in %b : !hw.struct<x: i1, y: i2>, out x : i42, out
   // CHECK: hw.output [[PRB]], [[PRB2]], [[PROC]]
   hw.output %0, %1, %2 : i42, !hw.struct<x: i1, y: i2>, i42
 }
+
+// Arrays probed from signals are probed elementwise if only their elements are
+// used, rather than passing the entire array to an arc.
+// CHECK-LABEL: hw.module @ProbeArrayElements
+hw.module @ProbeArrayElements(in %i: i2, in %j: i2, out x: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %init = hw.array_create %c0_i8, %c0_i8, %c0_i8, %c0_i8 : i8
+  %mem = llhd.sig %init : <!hw.array<4xi8>>
+  // CHECK-NOT: llhd.prb {{%.+}} : !hw.array
+  // CHECK-DAG: [[REF_I:%.+]] = llhd.sig.array_get {{%.+}}[%i]
+  // CHECK-DAG: [[I:%.+]] = llhd.prb [[REF_I]] : i8
+  // CHECK-DAG: [[REF_J:%.+]] = llhd.sig.array_get {{%.+}}[%j]
+  // CHECK-DAG: [[J:%.+]] = llhd.prb [[REF_J]] : i8
+  // CHECK: arc.call {{@.+}}([[I]], [[J]])
+  %0 = llhd.prb %mem : !hw.array<4xi8>
+  %1 = hw.array_get %0[%i] : !hw.array<4xi8>, i2
+  %2 = hw.array_get %0[%j] : !hw.array<4xi8>, i2
+  %3 = comb.add %1, %2 : i8
+  hw.output %3 : i8
+}

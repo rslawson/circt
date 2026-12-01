@@ -234,7 +234,46 @@ LogicalResult Converter::run(ModuleOp module) {
   return success();
 }
 
+/// Probe the individual elements of arrays held in signals, if the probed
+/// array is only used to extract elements. Otherwise the entire array would be
+/// passed to the arcs extracting the elements, which for large memories means
+/// copying the entire memory in every evaluation.
+static void probeArrayElements(HWModuleOp module) {
+  SmallVector<llhd::ProbeOp> probeOps;
+  for (auto probeOp : module.getBodyBlock()->getOps<llhd::ProbeOp>()) {
+    // Arrays of arrays, and arrays projected from other signals, are not
+    // stored elementwise.
+    auto arrayType = dyn_cast<hw::ArrayType>(probeOp.getType());
+    if (!arrayType || isa<hw::ArrayType>(arrayType.getElementType()))
+      continue;
+    auto *signalOp = probeOp.getSignal().getDefiningOp();
+    if (signalOp && !isa<llhd::SignalOp>(signalOp))
+      continue;
+    if (probeOp->use_empty() ||
+        !llvm::all_of(probeOp->getUses(), [](OpOperand &use) {
+          return isa<hw::ArrayGetOp>(use.getOwner()) &&
+                 use.getOperandNumber() == 0;
+        }))
+      continue;
+    probeOps.push_back(probeOp);
+  }
+  for (auto probeOp : probeOps) {
+    for (auto *user : llvm::make_early_inc_range(probeOp->getUsers())) {
+      auto getOp = cast<hw::ArrayGetOp>(user);
+      OpBuilder builder(getOp);
+      auto elementRef = llhd::SigArrayGetOp::create(
+          builder, getOp.getLoc(), probeOp.getSignal(), getOp.getIndex());
+      auto value = llhd::ProbeOp::create(builder, getOp.getLoc(), elementRef);
+      getOp.replaceAllUsesWith(value.getResult());
+      getOp.erase();
+    }
+    probeOp.erase();
+  }
+}
+
 LogicalResult Converter::runOnModule(HWModuleOp module) {
+  probeArrayElements(module);
+
   // Find all arc-breaking operations in this module and assign them an index.
   arcBreakers.clear();
   arcBreakerIndices.clear();
