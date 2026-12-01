@@ -244,3 +244,29 @@ moore.module @NetStructExtractAcrossFields(in %a: !moore.net<struct<{x: i8, y: i
   %0 = moore.extract_ref %a from 6 : net<struct<{x: i8, y: i8}>> -> net<i4>
   moore.assign %0, %v : net<i4>
 }
+
+// Reads of a concatenation of references, as in compound assignments to a
+// concatenation, become concatenations of the read values.
+// CHECK-LABEL: moore.module @ConcatRefRead()
+moore.module @ConcatRefRead() {
+  %a = moore.variable : <l2>
+  %b = moore.variable : <l2>
+  moore.procedure initial {
+    // CHECK-NOT: moore.concat_ref
+    %0 = moore.concat_ref %a, %b : (!moore.ref<l2>, !moore.ref<l2>) -> ref<l4>
+    // CHECK: [[A:%.+]] = moore.read %a : ref<l2>
+    // CHECK: [[B:%.+]] = moore.read %b : ref<l2>
+    // CHECK: [[AB:%.+]] = moore.concat [[A]], [[B]] : (!moore.l2, !moore.l2) -> l4
+    %1 = moore.read %0 : ref<l4>
+    %c1 = moore.constant 1 : l4
+    // CHECK: [[OR:%.+]] = moore.or [[AB]],
+    %2 = moore.or %1, %c1 : l4
+    // CHECK: moore.extract [[OR]] from 2 : l4 -> l2
+    // CHECK: moore.blocking_assign %a
+    // CHECK: moore.extract [[OR]] from 0 : l4 -> l2
+    // CHECK: moore.blocking_assign %b
+    moore.blocking_assign %0, %2 : l4
+    moore.return
+  }
+  moore.output
+}

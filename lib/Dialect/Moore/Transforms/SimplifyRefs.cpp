@@ -100,6 +100,25 @@ struct ConcatRefLowering : public OpConversionPattern<OpTy> {
   }
 };
 
+/// Reads of a concatenation of references, as created by compound assignments
+/// to a concatenation, become concatenations of the read values.
+struct ConcatRefReadLowering : public OpConversionPattern<ReadOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ReadOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto concatRefOp = op.getInput().getDefiningOp<ConcatRefOp>();
+    if (!concatRefOp)
+      return failure();
+    SmallVector<Value> values;
+    for (auto operand : concatRefOp.getValues())
+      values.push_back(ReadOp::create(rewriter, op.getLoc(), operand));
+    rewriter.replaceOpWithNewOp<ConcatOp>(op, values);
+    return success();
+  }
+};
+
 struct FieldInfo {
   Value field = nullptr;
   uint32_t size = 0;
@@ -333,7 +352,11 @@ void SimplifyRefsPass::runOnOperation() {
     return !op->getOperand(0).template getDefiningOp<ConcatRefOp>();
   });
 
+  target.addDynamicallyLegalOp<ReadOp>(
+      [](ReadOp op) { return !op.getInput().getDefiningOp<ConcatRefOp>(); });
+
   RewritePatternSet concatRefPatterns(&context);
+  concatRefPatterns.add<ConcatRefReadLowering>(&context);
   concatRefPatterns.add<ConcatRefLowering<ContinuousAssignOp>,
                         ConcatRefLowering<BlockingAssignOp>,
                         ConcatRefLowering<NonBlockingAssignOp>,
@@ -346,6 +369,14 @@ void SimplifyRefsPass::runOnOperation() {
     signalPassFailure();
     return;
   }
+
+  // Remove concatenations of references that are no longer used, since they
+  // were used by both a read and an assignment.
+  SmallVector<ConcatRefOp> concatRefOps;
+  getOperation()->walk([&](ConcatRefOp op) { concatRefOps.push_back(op); });
+  for (auto op : llvm::reverse(concatRefOps))
+    if (op->use_empty())
+      op.erase();
 
   // Once we have removed ConcatRefOps, attempt to rewrite any queue element
   // references to queue.set
