@@ -92,3 +92,61 @@ module InterfaceOutputConversion(output logic [15:0] z);
   // CHECK: %[[O:.+]] = moore.assigned_variable {{.+}} : l8
   // CHECK: %[[EXT]] = moore.zext %[[O]] : l8 -> l16
 endmodule
+
+// Hierarchical references to the ports and members of an interface instance
+// inside a module instance are exposed as outputs of the module. Input ports of
+// an interface instance connected to such references are driven once the
+// module instance has been created.
+interface hier_if(input logic clk_i);
+  logic valid;
+endinterface
+
+// CHECK-LABEL: moore.module private @HierIfChild(
+// CHECK-SAME: out u_if.clk_i : !moore.ref<l1>, out u_if.valid : !moore.ref<l1>
+module HierIfChild(input logic clk, input logic en);
+  hier_if u_if(.clk_i(clk));
+  assign u_if.valid = en;
+  // CHECK: %[[CLK:.+]] = moore.net wire %clk : <l1>
+  // CHECK: %[[VALID:.+]] = moore.variable : <l1>
+  // CHECK: moore.output %[[CLK]], %[[VALID]] : !moore.ref<l1>, !moore.ref<l1>
+endmodule
+
+interface hier_status_if(input logic clk_i, input logic valid);
+  logic seen;
+  assign seen = valid;
+endinterface
+
+// CHECK-LABEL: moore.module @HierIfTop(
+module HierIfTop(input logic clk, input logic en, output logic clk_o,
+                 output logic seen);
+  HierIfChild u_child(.clk(clk), .en(en));
+  assign clk_o = u_child.u_if.clk_i;
+  hier_status_if u_status(.clk_i(u_child.u_if.clk_i),
+                          .valid(u_child.u_if.valid));
+  assign seen = u_status.seen;
+  // CHECK: %[[STATUS_CLK:.+]] = moore.assigned_variable %[[CLK_READ:.+]] : l1
+  // CHECK: %[[STATUS_VALID:.+]] = moore.assigned_variable %[[VALID_READ:.+]] : l1
+  // CHECK: %[[SEEN:.+]] = moore.assigned_variable %[[STATUS_VALID]] : l1
+  // CHECK: %[[CHILD_CLK:.+]], %[[CHILD_VALID:.+]] = moore.instance "u_child" @HierIfChild(
+  // CHECK: %[[CLK_READ]] = moore.read %[[CHILD_CLK]] : ref<l1>
+  // CHECK: %[[VALID_READ]] = moore.read %[[CHILD_VALID]] : ref<l1>
+  // CHECK: moore.output %[[CLK_READ]], %[[SEEN]] : !moore.l1, !moore.l1
+endmodule
+
+interface conv_if(input logic clk);
+  logic seen;
+  assign seen = clk;
+endinterface
+
+// Input ports of interface instances connected to expressions that are not
+// lvalues of the port's type, such as a `bit` connected to a `logic` port, are
+// driven with the expression.
+// CHECK-LABEL: moore.module @InterfacePortConversion(
+module InterfacePortConversion(input bit clk, output logic seen);
+  conv_if u_if(.clk(clk));
+  assign seen = u_if.seen;
+  // CHECK: %[[IF_CLK:.+]] = moore.assigned_variable %[[CONV:.+]] : l1
+  // CHECK: %[[SEEN:.+]] = moore.assigned_variable %[[IF_CLK]] : l1
+  // CHECK: %[[CONV]] = moore.int_to_logic %clk : i1
+  // CHECK: moore.output %[[SEEN]] : !moore.l1
+endmodule

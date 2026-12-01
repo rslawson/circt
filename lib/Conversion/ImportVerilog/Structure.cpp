@@ -376,6 +376,38 @@ struct ModuleVisitor : public BaseVisitor {
   // Expand an interface instance into individual variable/net ops
   // in the enclosing module. Each signal declared in the interface body becomes
   // a separate op, named with the instance name as a prefix.
+  /// Check whether an expression is an lvalue that can be bound directly,
+  /// without an implicit conversion.
+  static bool isPlainLvalue(const slang::ast::Expression &expr) {
+    using slang::ast::ExpressionKind;
+    switch (expr.kind) {
+    case ExpressionKind::NamedValue:
+    case ExpressionKind::HierarchicalValue:
+    case ExpressionKind::ElementSelect:
+    case ExpressionKind::RangeSelect:
+    case ExpressionKind::MemberAccess:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  /// Check whether an expression refers to hierarchical values that are not
+  /// available yet.
+  bool hasUnresolvedHierRefs(const slang::ast::Expression &expr) {
+    bool unresolved = false;
+    expr.visit(slang::ast::makeVisitor(
+        [&](auto &visitor, const slang::ast::HierarchicalValueExpression &ref) {
+          if (context.valueSymbols.lookup(&ref.symbol))
+            return;
+          if (auto key = context.buildHierValueKey(ref))
+            if (context.hierValueSymbols.contains(*key))
+              return;
+          unresolved = true;
+        }));
+    return unresolved;
+  }
+
   LogicalResult
   expandInterfaceInstance(const slang::ast::InstanceSymbol &instNode) {
     auto prefix = (Twine(blockNamePrefix) + instNode.name + "_").str();
@@ -457,7 +489,13 @@ struct ModuleVisitor : public BaseVisitor {
         storage = lowering->expandedMembers.lookup(port->internalSymbol);
       if (storage) {
         auto portLoc = context.convertLocation(port->location);
-        if (port->direction == slang::ast::ArgumentDirection::In) {
+        if (port->direction == slang::ast::ArgumentDirection::In &&
+            hasUnresolvedHierRefs(*expr)) {
+          // Hierarchical values that are not available yet, such as the
+          // outputs of module instances, which are created after interface
+          // instances, are assigned once the module instances exist.
+          context.deferredInterfacePortConnections.push_back({storage, expr});
+        } else if (port->direction == slang::ast::ArgumentDirection::In) {
           auto nestedType =
               cast<moore::RefType>(storage.getType()).getNestedType();
           Value value = context.convertRvalueExpression(*expr, nestedType);
@@ -480,6 +518,27 @@ struct ModuleVisitor : public BaseVisitor {
           moore::ContinuousAssignOp::create(builder, portLoc, lvalue, value);
         }
         recordMember(*port, storage);
+        continue;
+      }
+
+      // Input ports connected to expressions that are not lvalues of the
+      // port's type, or to hierarchical values that are not available yet,
+      // such as the outputs of module instances, which are created after
+      // interface instances, are held in a net. The net is driven with the
+      // expression once the module instances have been created.
+      if (port->direction == slang::ast::ArgumentDirection::In &&
+          (!isPlainLvalue(*expr) || hasUnresolvedHierRefs(*expr))) {
+        auto type = context.convertType(port->getType());
+        if (!type)
+          return failure();
+        auto netOp = moore::NetOp::create(
+            builder, loc, moore::RefType::get(cast<moore::UnpackedType>(type)),
+            builder.getStringAttr(Twine(prefix) + StringRef(port->name)),
+            moore::NetKind::Wire, Value());
+        context.deferredInterfacePortConnections.push_back({netOp, expr});
+        recordMember(*port, netOp);
+        if (port->internalSymbol)
+          recordMember(*port->internalSymbol, netOp);
         continue;
       }
 
@@ -1392,7 +1451,22 @@ struct ModulePredeclaration {
 
     // Finally instantiate modules. This makes later hierarchical references
     // to instance internals available before earlier procedural blocks lower.
-    return predeclareModuleInstanceScope(scope, blockNamePrefix);
+    if (failed(predeclareModuleInstanceScope(scope, blockNamePrefix)))
+      return failure();
+
+    // Drive the interface ports connected to hierarchical values that have
+    // become available with the module instances.
+    auto connections = std::move(context.deferredInterfacePortConnections);
+    context.deferredInterfacePortConnections.clear();
+    for (auto [net, expr] : connections) {
+      auto type = cast<moore::RefType>(net.getType()).getNestedType();
+      auto value = context.convertRvalueExpression(*expr, type);
+      if (!value)
+        return failure();
+      moore::ContinuousAssignOp::create(context.builder, net.getLoc(), net,
+                                        value);
+    }
+    return success();
   }
 };
 } // namespace
@@ -1964,6 +2038,13 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
             if (llvm::StringRef(inst->name.data(), inst->name.size()) ==
                 name.take_front(dot)) {
               hierValue = hierValueSymbols.lookup({inst, innerName});
+              // Interface instances are expanded into this module, such that
+              // their members are values in this module.
+              if (auto *lowering = interfaceInstances.lookup(inst)) {
+                auto it = lowering->expandedMembersByName.find(innerName);
+                if (it != lowering->expandedMembersByName.end())
+                  hierValue = it->second;
+              }
               break;
             }
       } else if (auto *sym =

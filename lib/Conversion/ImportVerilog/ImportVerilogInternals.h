@@ -631,6 +631,13 @@ struct Context {
            Value>
       hierValueSymbols;
 
+  /// Input ports of expanded interface instances connected to hierarchical
+  /// values that are only available once the module instances of the
+  /// enclosing module have been created. Each port is held in a net, which is
+  /// driven with the connected expression once the instances exist.
+  SmallVector<std::pair<Value, const slang::ast::Expression *>>
+      deferredInterfacePortConnections;
+
   /// A stack of assignment left-hand side values. Each assignment will push its
   /// lowered left-hand side onto this stack before lowering its right-hand
   /// side. This allows expressions to resolve the opaque
