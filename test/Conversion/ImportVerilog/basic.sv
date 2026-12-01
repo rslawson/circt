@@ -582,7 +582,7 @@ endfunction
 
 // CHECK: func.func private @UnboundedArrayForeachStatements(%[[ARG0:.*]]: !moore.i32, %[[ARG1:.*]]: !moore.i1) {
 function void UnboundedArrayForeachStatements(int x, bit y);
-  // CHECK: %[[ARRAY:.*]] = moore.variable : <uarray<3 x open_uarray<queue<l8, 0>>>>
+  // CHECK: %[[ARRAY:.*]] = moore.variable : <uarray<3 x queue<queue<l8, 0>, 0>>>
   logic [7:0] array[4:2][][$];
 
   // CHECK: %[[C2:.*]] = moore.constant 2 : i32
@@ -599,12 +599,12 @@ function void UnboundedArrayForeachStatements(int x, bit y);
   // CHECK: %[[J:.*]] = moore.variable %[[C0_J]] : <i32>
   // CHECK: cf.br ^[[BB3:.*]]
   // CHECK: ^[[BB3]]:
-  // CHECK: %[[ARRAY_VAL1:.*]] = moore.read %[[ARRAY]] : ref<uarray<3 x open_uarray<queue<l8, 0>>>>
+  // CHECK: %[[ARRAY_VAL1:.*]] = moore.read %[[ARRAY]] : ref<uarray<3 x queue<queue<l8, 0>, 0>>>
   // CHECK: %[[I_VAL2:.*]] = moore.read %[[I]] : ref<i32>
   // CHECK: %[[C2_0:.*]] = moore.constant 2 : i32
   // CHECK: %[[I_VAL_FINAL:.*]] = moore.sub %[[I_VAL2]], %[[C2_0]] : i32
-  // CHECK: %[[DYN1:.*]] = moore.dyn_extract %[[ARRAY_VAL1]] from %[[I_VAL_FINAL]] : uarray<3 x open_uarray<queue<l8, 0>>>, i32 -> open_uarray<queue<l8, 0>>
-  // CHECK: %[[SIZE1:.*]] = moore.open_uarray_size %[[DYN1]] : <queue<l8, 0>>
+  // CHECK: %[[DYN1:.*]] = moore.dyn_extract %[[ARRAY_VAL1]] from %[[I_VAL_FINAL]] : uarray<3 x queue<queue<l8, 0>, 0>>, i32 -> queue<queue<l8, 0>, 0>
+  // CHECK: %[[SIZE1:.*]] = moore.builtin.size %[[DYN1]] : <queue<l8, 0>, 0>
   // CHECK: %[[C1_J:.*]] = moore.constant 1 : i32
   // CHECK: %[[SUB1:.*]] = moore.sub %[[SIZE1]], %[[C1_J]] : i32
   // CHECK: %[[J_VAL:.*]] = moore.read %[[J]] : ref<i32>
@@ -616,13 +616,13 @@ function void UnboundedArrayForeachStatements(int x, bit y);
   // CHECK: %[[K:.*]] = moore.variable %[[C0_K]] : <i32>
   // CHECK: cf.br ^[[BB5:.*]]
   // CHECK: ^[[BB5]]:
-  // CHECK: %[[ARRAY_VAL2:.*]] = moore.read %[[ARRAY]] : ref<uarray<3 x open_uarray<queue<l8, 0>>>>
+  // CHECK: %[[ARRAY_VAL2:.*]] = moore.read %[[ARRAY]] : ref<uarray<3 x queue<queue<l8, 0>, 0>>>
   // CHECK: %[[I_VAL3:.*]] = moore.read %[[I]] : ref<i32>
   // CHECK: %[[C2_1:.*]] = moore.constant 2 : i32
   // CHECK: %[[I_VAL3_FINAL:.*]] = moore.sub %[[I_VAL3]], %[[C2_1]] : i32
-  // CHECK: %[[DYN2:.*]] = moore.dyn_extract %[[ARRAY_VAL2]] from %[[I_VAL3_FINAL]] : uarray<3 x open_uarray<queue<l8, 0>>>, i32 -> open_uarray<queue<l8, 0>>
+  // CHECK: %[[DYN2:.*]] = moore.dyn_extract %[[ARRAY_VAL2]] from %[[I_VAL3_FINAL]] : uarray<3 x queue<queue<l8, 0>, 0>>, i32 -> queue<queue<l8, 0>, 0>
   // CHECK: %[[J_VAL2:.*]] = moore.read %[[J]] : ref<i32>
-  // CHECK: %[[DYN3:.*]] = moore.dyn_extract %[[DYN2]] from %[[J_VAL2]] : open_uarray<queue<l8, 0>>, i32 -> queue<l8, 0>
+  // CHECK: %[[DYN3:.*]] = moore.dyn_extract %[[DYN2]] from %[[J_VAL2]] : queue<queue<l8, 0>, 0>, i32 -> queue<l8, 0>
   // CHECK: %[[SIZE2:.*]] = moore.builtin.size %[[DYN3]] : <l8, 0>
   // CHECK: %[[C1_K:.*]] = moore.constant 1 : i32
   // CHECK: %[[SUB2:.*]] = moore.sub %[[SIZE2]], %[[C1_K]] : i32
@@ -921,9 +921,13 @@ module Expressions;
   // CHECK-DAG: [[INT_TO_STR4:%.+]] = moore.int_to_string [[STR4]] : i24
   // CHECK-DAG: [[STR5:%.+]] = moore.constant_string "world" : i40
   // CHECK-DAG: [[INT_TO_STR5:%.+]] = moore.int_to_string [[STR5]] : i40
-  // CHECK-DAG: [[DYN_ARR_CREATE:%.+]] = moore.array_create [[INT_TO_STR3]], [[INT_TO_STR4]], [[INT_TO_STR5]] : !moore.string, !moore.string, !moore.string -> uarray<3 x string>
-  // CHECK-DAG: [[DYN_ARR_CONV:%.+]] = moore.open_uarray_from_uarray [[DYN_ARR_CREATE]] : <3 x string> -> <string>
-  // CHECK-DAG: %strDynArr = moore.variable [[DYN_ARR_CONV]] : <open_uarray<string>>
+  // CHECK-DAG: [[DYN_ARR_TMP:%.+]] = moore.variable : <queue<string, 0>>
+  // CHECK-DAG: moore.push_back [[INT_TO_STR3]] into [[DYN_ARR_TMP]] : <queue<string, 0>>
+  // CHECK-DAG: moore.push_back [[INT_TO_STR4]] into [[DYN_ARR_TMP]] : <queue<string, 0>>
+  // CHECK-DAG: moore.push_back [[INT_TO_STR5]] into [[DYN_ARR_TMP]] : <queue<string, 0>>
+  // CHECK-DAG: [[DYN_ARR_READ:%.+]] = moore.read [[DYN_ARR_TMP]] : ref<queue<string, 0>>
+  // CHECK-DAG: [[DYN_ARR_CONV:%.+]] = moore.queue.concat ([[DYN_ARR_READ]]) : (!moore.queue<string, 0>) <string, 0>
+  // CHECK-DAG: %strDynArr = moore.variable [[DYN_ARR_CONV]] : <queue<string, 0>>
   string strDynArr[] = {"hello", "sad", "world"};
   initial begin
     // CHECK: moore.constant 0 : i32
@@ -5051,19 +5055,18 @@ import "DPI-C" function void read_write(input byte wd[], output byte rd[]);
 // CHECK: moore.func.dpi private @int_array_fn(in %data : !moore.open_uarray<i32>)
 import "DPI-C" function void int_array_fn(input int data[]);
 
+// Dynamic arrays are represented as queues, and cannot be passed to open array
+// arguments. Fixed-size arrays are converted to open arrays.
 // CHECK-LABEL: moore.module @OpenArrayCallTest
 module OpenArrayCallTest(input logic clock);
-  byte mydata[];
-  byte result[];
-  int idata[];
+  byte mydata[4];
+  int idata[2];
 
+  // CHECK: moore.open_uarray_from_uarray {{%.+}} : <4 x i8> -> <i8>
   // CHECK: moore.func.dpi.call @process_data
-  // CHECK: %[[RW_RES:.*]] = moore.func.dpi.call @read_write(%{{.*}}) : (!moore.open_uarray<i8>) -> !moore.open_uarray<i8>
-  // CHECK: moore.blocking_assign %result, %[[RW_RES]]
   // CHECK: moore.func.dpi.call @int_array_fn
   always @(posedge clock) begin
     process_data(mydata);
-    read_write(mydata, result);
     int_array_fn(idata);
   end
 endmodule
@@ -5297,12 +5300,19 @@ module top;
    sub sub (.iface);
 endmodule
 
+// Dynamic arrays are represented as queues. `new[n]` takes the first `n`
+// elements of an empty queue, which are padded with default values.
 // CHECK-LABEL: moore.module @DynamicArrayInitializeTest() {
-// CHECK: [[ARR:%.+]] = moore.variable : <open_uarray<i8>>
+// CHECK: [[ARR:%.+]] = moore.variable : <queue<i8, 0>>
 // CHECK: moore.procedure initial {
 // CHECK:   [[C4:%.+]] = moore.constant 4 : i32
-// CHECK:   [[A1:%.+]] = moore.open_uarray_create [[C4]] : i32 -> <i8>
-// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : open_uarray<i8>
+// CHECK:   [[EMPTY:%.+]] = moore.variable : <queue<i8, 0>>
+// CHECK:   [[EMPTYR:%.+]] = moore.read [[EMPTY]] : ref<queue<i8, 0>>
+// CHECK:   [[C0:%.+]] = moore.constant 0 : i32
+// CHECK:   [[C1:%.+]] = moore.constant 1 : i32
+// CHECK:   [[LAST:%.+]] = moore.sub [[C4]], [[C1]] : i32
+// CHECK:   [[A1:%.+]] = moore.dyn_queue_extract [[EMPTYR]] from [[C0]] to [[LAST]] : <i8, 0>, i32 -> queue<i8, 0>
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : queue<i8, 0>
 // CHECK:   moore.return
 // CHECK: }
 // CHECK: moore.output
@@ -5318,14 +5328,13 @@ module DynamicArrayInitializeTest;
 endmodule
 
 // CHECK-LABEL: moore.module @DynamicArraySizeTest() {
-// CHECK: [[ARR:%.+]] = moore.variable : <open_uarray<i8>>
+// CHECK: [[ARR:%.+]] = moore.variable : <queue<i8, 0>>
 // CHECK: [[X:%.+]] = moore.variable : <i32>
 // CHECK: moore.procedure initial {
-// CHECK:   [[C12:%.+]] = moore.constant 12 : i32
-// CHECK:   [[A1:%.+]] = moore.open_uarray_create [[C12]] : i32 -> <i8>
-// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : open_uarray<i8>
-// CHECK:   [[R1:%.+]] = moore.read [[ARR]] : ref<open_uarray<i8>>
-// CHECK:   [[SZ:%.+]] = moore.open_uarray_size [[R1]] : <i8>
+// CHECK:   [[A1:%.+]] = moore.dyn_queue_extract
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : queue<i8, 0>
+// CHECK:   [[R1:%.+]] = moore.read [[ARR]] : ref<queue<i8, 0>>
+// CHECK:   [[SZ:%.+]] = moore.builtin.size [[R1]] : <i8, 0>
 // CHECK:   moore.blocking_assign [[X]], [[SZ]] : i32
 // CHECK:   moore.return
 // CHECK: }
@@ -5343,13 +5352,11 @@ module DynamicArraySizeTest;
 endmodule
 
 // CHECK-LABEL: moore.module @DynamicArrayDeleteTest() {
-// CHECK: [[ARR:%.+]] = moore.variable : <open_uarray<i8>>
+// CHECK: [[ARR:%.+]] = moore.variable : <queue<i8, 0>>
 // CHECK: moore.procedure initial {
-// CHECK:   [[C4:%.+]] = moore.constant 4 : i32
-// CHECK:   [[A1:%.+]] = moore.open_uarray_create [[C4]] : i32 -> <i8>
-// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : open_uarray<i8>
-// CHECK:   [[R1:%.+]] = moore.read [[ARR]] : ref<open_uarray<i8>>
-// CHECK:   [[DEL:%.+]] = moore.open_uarray_delete [[R1]] : <i8>
+// CHECK:   [[A1:%.+]] = moore.dyn_queue_extract
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : queue<i8, 0>
+// CHECK:   moore.queue.clear [[ARR]] : <queue<i8, 0>>
 // CHECK:   moore.return
 // CHECK: }
 // CHECK: moore.output
@@ -5364,6 +5371,25 @@ module DynamicArrayDeleteTest;
     arr.delete();
   end
 
+endmodule
+
+// CHECK-LABEL: moore.module @DynamicArrayNewWithInit() {
+// CHECK: [[ARR:%.+]] = moore.variable : <queue<i8, 0>>
+// CHECK: moore.procedure initial {
+// CHECK:   [[OLD:%.+]] = moore.read [[ARR]] : ref<queue<i8, 0>>
+// CHECK:   [[A1:%.+]] = moore.dyn_queue_extract [[OLD]] from {{%.+}} to {{%.+}} : <i8, 0>, i32 -> queue<i8, 0>
+// CHECK:   moore.blocking_assign [[ARR]], [[A1]] : queue<i8, 0>
+// CHECK:   [[FF:%.+]] = moore.constant -1 : i8
+// CHECK:   [[ELEMS:%.+]] = moore.array_create [[FF]], [[FF]], [[FF]] : !moore.i8, !moore.i8, !moore.i8 -> uarray<3 x i8>
+// CHECK:   [[A2:%.+]] = moore.queue.from_unpacked_array [[ELEMS]] : <3 x i8> -> <i8, 0>
+// CHECK:   moore.blocking_assign [[ARR]], [[A2]] : queue<i8, 0>
+module DynamicArrayNewWithInit;
+  bit [7:0] arr[];
+
+  initial begin
+    arr = new [6](arr);
+    arr = new [3]('{default: 8'hff});
+  end
 endmodule
 
 // CHECK-LABEL: moore.module @DisplayWithStringArg() {

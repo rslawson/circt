@@ -112,7 +112,7 @@ module Foo;
   initial begin
     int my_queue[];
     logic [31:0] vec_0;
-    // expected-error @below {{expression of type '!moore.open_uarray<i32>' cannot be cast to a simple bit vector}}
+    // expected-error @below {{expression of type '!moore.queue<i32, 0>' cannot be cast to a simple bit vector}}
     vec_0 = {<<byte{my_queue}};
   end
 endmodule

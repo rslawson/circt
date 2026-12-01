@@ -278,23 +278,70 @@ struct ExprVisitor {
     return {};
   }
 
+  /// Handle `new[size]` and `new[size](init)` of dynamic arrays, which are
+  /// represented as queues. The result holds the first `size` elements of
+  /// `init`, padded with the default value of the element type
+  /// (IEEE 1800-2023 § 7.5.1).
   Value visit(const slang::ast::NewArrayExpression &expr) {
-    Type type = context.convertType(*expr.type);
-
-    // TODO: Handle 'initExpr' if it exists
-
-    if (expr.initExpr()) {
-      mlir::emitError(loc)
-          << "unsupported expression: array `new` with initializer\n";
+    auto convertedType = context.convertType(*expr.type);
+    if (!convertedType)
+      return {};
+    auto type = dyn_cast<moore::QueueType>(convertedType);
+    if (!type) {
+      mlir::emitError(loc) << "unsupported expression: array `new` of type "
+                           << convertedType;
       return {};
     }
-
-    auto initialSize = context.convertRvalueExpression(
-        expr.sizeExpr(), context.convertType(*expr.sizeExpr().type));
-    if (!initialSize)
+    auto sizeType = moore::IntType::getInt(context.getContext(), 32);
+    auto size = context.convertRvalueExpression(expr.sizeExpr(), sizeType);
+    if (!size)
       return {};
 
-    return moore::OpenUArrayCreateOp::create(builder, loc, type, initialSize);
+    // An assignment pattern with only a default value, as in
+    // `new[n]('{default: x})`, has no elements of its own. Repeat the default
+    // value for each of the elements, which requires a constant size.
+    Value init;
+    if (const auto *pattern =
+            expr.initExpr()
+                ? expr.initExpr()
+                      ->as_if<
+                          slang::ast::StructuredAssignmentPatternExpression>()
+                : nullptr;
+        pattern && pattern->elements().empty() && pattern->defaultSetter) {
+      auto count = context.evaluateConstant(expr.sizeExpr()).integer();
+      if (count.hasUnknown() || count.isNegative() || !count.as<uint32_t>() ||
+          *count.as<uint32_t>() > (1u << 20)) {
+        mlir::emitError(loc) << "unsupported expression: array `new` with "
+                                "a default initializer and non-constant size";
+        return {};
+      }
+      auto element = context.convertRvalueExpression(*pattern->defaultSetter,
+                                                     type.getElementType());
+      if (!element)
+        return {};
+      SmallVector<Value> elements(*count.as<uint32_t>(), element);
+      auto arrayType = moore::UnpackedArrayType::get(
+          context.getContext(), elements.size(), type.getElementType());
+      auto array =
+          moore::ArrayCreateOp::create(builder, loc, arrayType, elements);
+      return moore::QueueFromUnpackedArrayOp::create(builder, loc, type, array);
+    }
+    if (expr.initExpr()) {
+      init = context.convertRvalueExpression(*expr.initExpr(), type);
+    } else {
+      auto refType = moore::RefType::get(context.getContext(), type);
+      auto empty = moore::VariableOp::create(builder, loc, refType, {}, {});
+      init = moore::ReadOp::create(builder, loc, empty);
+    }
+    if (!init)
+      return {};
+
+    // Take the elements from 0 to `size - 1`.
+    auto zero = moore::ConstantOp::create(builder, loc, sizeType, 0);
+    auto one = moore::ConstantOp::create(builder, loc, sizeType, 1);
+    auto last = moore::SubOp::create(builder, loc, size, one);
+    return moore::DynQueueExtractOp::create(builder, loc, type, init, zero,
+                                            last);
   }
 
   /// Handle single bit selections.
@@ -665,6 +712,10 @@ struct ExprVisitor {
       auto loweredType = context.convertType(*expr.type, loc);
       if (!loweredType)
         return {};
+
+      // Dynamic arrays are represented as queues.
+      if (isa<moore::QueueType>(loweredType))
+        return handleQueueConcat(expr);
 
       moore::UnpackedType elementType;
       if (auto arrayType = dyn_cast<moore::UnpackedArrayType>(loweredType))
@@ -2424,6 +2475,20 @@ struct RvalueExprVisitor : public ExprVisitor {
       return moore::ArrayCreateOp::create(builder, loc, arrayType, *elements);
     }
 
+    // Handle queues, which also represent dynamic arrays.
+    if (auto queueType = dyn_cast<moore::QueueType>(type)) {
+      auto elements =
+          convertElements(expr, queueType.getElementType(), replCount);
+      if (failed(elements))
+        return {};
+      auto arrayType = moore::UnpackedArrayType::get(
+          context.getContext(), elements->size(), queueType.getElementType());
+      auto array =
+          moore::ArrayCreateOp::create(builder, loc, arrayType, *elements);
+      return moore::QueueFromUnpackedArrayOp::create(builder, loc, queueType,
+                                                     array);
+    }
+
     // Handle open/dynamic unpacked arrays.
     if (auto openType = dyn_cast<moore::OpenUnpackedArrayType>(type)) {
       auto elements =
@@ -4123,6 +4188,9 @@ Value Context::convertSystemCall(
       auto value = convertRvalueExpression(*args[0]);
       if (!value)
         return {};
+      // Dynamic arrays are represented as queues.
+      if (isa<moore::QueueType>(value.getType()))
+        return moore::QueueSizeBIOp::create(builder, loc, value);
       return moore::OpenUArraySizeOp::create(builder, loc, value);
     }
     if (args[0]->type->isAssociativeArray()) {

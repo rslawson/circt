@@ -113,7 +113,7 @@ getRuntimeSizeAtLevel(Context &context, Location loc,
   }
 
   Value size;
-  if (loopDim.loopVar->arrayType.isQueue()) {
+  if (isa<moore::QueueType>(array.getType())) {
     size = moore::QueueSizeBIOp::create(builder, loc, array);
   } else if (loopDim.loopVar->arrayType.getCanonicalType().kind ==
              slang::ast::SymbolKind::DynamicArrayType) {
@@ -1942,8 +1942,12 @@ struct StmtVisitor {
       return false;
     }
 
-    // Queue Tasks
-    if (args.size() >= 1 && args[0]->type->isQueue()) {
+    // Queue Tasks. Dynamic arrays are represented as queues, and support
+    // `delete` without an index.
+    if (args.size() >= 1 && (args[0]->type->isQueue() ||
+                             (args[0]->type->getCanonicalType().kind ==
+                                  slang::ast::SymbolKind::DynamicArrayType &&
+                              nameId == ksn::Delete && args.size() == 1))) {
       auto queue = context.convertLvalueExpression(*args[0]);
 
       // `delete` has two functions: If there is an index passed, then it

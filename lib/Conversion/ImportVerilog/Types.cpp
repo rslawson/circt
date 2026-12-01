@@ -96,12 +96,13 @@ struct TypeVisitor {
                                          cast<moore::UnpackedType>(innerType));
   }
 
+  // Dynamic arrays are represented as unbounded queues, which support the same
+  // operations: indexing, `size`, `delete`, and resizing through `new`.
   Type visit(const slang::ast::DynamicArrayType &type) {
     auto innerType = type.elementType.visit(*this);
     if (!innerType)
       return {};
-    return moore::OpenUnpackedArrayType::get(
-        cast<moore::UnpackedType>(innerType));
+    return moore::QueueType::get(cast<moore::UnpackedType>(innerType), 0);
   }
 
   Type visit(const slang::ast::DPIOpenArrayType &type) {

@@ -96,9 +96,9 @@ module Dimensions;
   logic u2 [5:0][2:0];
   // CHECK-NEXT: %u3 = moore.variable : <uarray<6 x uarray<3 x l1>>>
   logic u3 [0:5][2:0];
-  // CHECK-NEXT: %u4 = moore.variable : <open_uarray<l1>>
+  // CHECK-NEXT: %u4 = moore.variable : <queue<l1, 0>>
   logic u4 [];
-  // CHECK-NEXT: %u5 = moore.variable : <open_uarray<open_uarray<l1>>>
+  // CHECK-NEXT: %u5 = moore.variable : <queue<queue<l1, 0>, 0>>
   logic u5 [][];
   // CHECK-NEXT: %u6 = moore.variable : <uarray<42 x l1>>
   logic u6 [42];
