@@ -304,7 +304,11 @@ struct ConvertArrayGet : public OpConversionPattern<hw::ArrayGetOp> {
   LogicalResult
   matchAndRewrite(hw::ArrayGetOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getIndex().empty()) {
+    // Arrays with a single element are replaced with the element. Indices
+    // other than zero are out of bounds, for which any value may be returned.
+    if (adaptor.getIndex().empty() ||
+        (adaptor.getInput().size() == 1 &&
+         !isa<hw::ArrayType>(adaptor.getInput().front().getType()))) {
       assert(adaptor.getInput().size() == 1);
       rewriter.replaceOp(op, adaptor.getInput().front());
       return success();
@@ -337,6 +341,21 @@ struct ConvertArrayInject : public OpConversionPattern<hw::ArrayInjectOp> {
                   ConversionPatternRewriter &rewriter) const override {
     if (adaptor.getIndex().empty()) {
       rewriter.replaceOp(op, adaptor.getElement());
+      return success();
+    }
+    // Arrays with a single element are replaced with the element. Injections
+    // at indices other than zero are out of bounds and have no effect.
+    if (adaptor.getInput().size() == 1 && adaptor.getIndex().size() == 1 &&
+        !isa<hw::ArrayType>(adaptor.getInput().front().getType())) {
+      auto index = adaptor.getIndex().front();
+      auto zero = hw::ConstantOp::create(
+          rewriter, op.getLoc(),
+          APInt::getZero(index.getType().getIntOrFloatBitWidth()));
+      auto inBounds = comb::ICmpOp::create(
+          rewriter, op.getLoc(), comb::ICmpPredicate::eq, index, zero);
+      rewriter.replaceOpWithNewOp<comb::MuxOp>(op, inBounds,
+                                               adaptor.getElement().front(),
+                                               adaptor.getInput().front());
       return success();
     }
     // Handled by ConvertGeneric.

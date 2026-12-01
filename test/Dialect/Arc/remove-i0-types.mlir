@@ -293,3 +293,16 @@ func.func @Concat(%a: i1, %z: i0, %b: i2) -> (i1, i3) {
   %1 = comb.concat %a, %z, %b : i1, i0, i2
   return %0, %1 : i1, i3
 }
+
+// Single-element arrays accessed with indices wider than i0 are replaced with
+// their element. Injections at other indices are out of bounds.
+// CHECK-LABEL: func.func @SingleElementArray(%arg0: i4, %arg1: i1, %arg2: i4) -> (i4, i4)
+func.func @SingleElementArray(%a: !hw.array<1xi4>, %i: i1, %v: i4) -> (i4, !hw.array<1xi4>) {
+  // CHECK-NEXT: [[ZERO:%.+]] = hw.constant false
+  // CHECK-NEXT: [[INB:%.+]] = comb.icmp eq %arg1, [[ZERO]] : i1
+  // CHECK-NEXT: [[NEW:%.+]] = comb.mux [[INB]], %arg2, %arg0 : i4
+  // CHECK-NEXT: return %arg0, [[NEW]]
+  %0 = hw.array_get %a[%i] : !hw.array<1xi4>, i1
+  %1 = hw.array_inject %a[%i], %v : !hw.array<1xi4>, i1
+  return %0, %1 : i4, !hw.array<1xi4>
+}
