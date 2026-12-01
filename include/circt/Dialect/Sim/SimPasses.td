@@ -49,4 +49,20 @@ def LowerDPIFunc : Pass<"sim-lower-dpi-func", "mlir::ModuleOp"> {
   let dependentDialects = ["mlir::func::FuncDialect", "mlir::LLVM::LLVMDialect"];
 }
 
+def ResolveHierPaths : Pass<"sim-resolve-hier-paths", "mlir::ModuleOp"> {
+  let summary = "Replace hierarchical path format specifiers with literals";
+  let description = [{
+    Replace each `sim.fmt.hier_path` in a module with a `sim.fmt.literal` of
+    the hierarchical path of the module instance, such as `top.inst.sub`.
+    Modules containing such ops, and the modules instantiating them, are
+    duplicated for each of their instances, such that each copy has a single
+    hierarchical path. This allows simulators that flatten the design or do not
+    track the instance hierarchy to print the hierarchical path.
+
+    Format specifiers outside of modules, such as in functions, are left
+    unchanged.
+  }];
+  let dependentDialects = ["circt::hw::HWDialect"];
+}
+
 #endif // CIRCT_DIALECT_SIM_SEQPASSES
