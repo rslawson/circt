@@ -938,6 +938,8 @@ struct StmtVisitor {
 
   // Handle immediate assertion statements.
   LogicalResult visit(const slang::ast::ImmediateAssertionStatement &stmt) {
+    if (context.options.ignoreAssertions)
+      return success();
     // If the design controls assertions with `$assertoff` and friends, only
     // check the assertion while it is enabled.
     auto enableGlobal = context.getAssertionEnable(stmt);
@@ -1035,6 +1037,8 @@ struct StmtVisitor {
 
   // Handle concurrent assertion statements.
   LogicalResult visit(const slang::ast::ConcurrentAssertionStatement &stmt) {
+    if (context.options.ignoreAssertions)
+      return success();
     auto loc = context.convertLocation(stmt.sourceRange);
 
     // Assertions with action blocks execute them in a procedure.

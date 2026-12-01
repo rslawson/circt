@@ -64,6 +64,11 @@ struct ImportVerilogOptions {
   /// simulators like Verilator that treat them as combinational logic.
   bool lowerAlwaysAtSignalsAsComb = false;
 
+  /// Ignore immediate and concurrent assertions, assumptions, and covers,
+  /// including their action blocks, like simulators running with assertions
+  /// disabled, such as Verilator without `--assert`.
+  bool ignoreAssertions = false;
+
   //===--------------------------------------------------------------------===//
   // Include paths
   //===--------------------------------------------------------------------===//

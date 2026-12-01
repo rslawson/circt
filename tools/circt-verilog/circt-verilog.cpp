@@ -150,6 +150,12 @@ struct CLOptions {
                "`always_comb`, as done by Verilator"),
       cl::init(false), cl::cat(cat)};
 
+  cl::opt<bool> ignoreAssertions{
+      "ignore-assertions",
+      cl::desc("Ignore assertions, assumptions, and covers, including their "
+               "action blocks, like Verilator without `--assert`"),
+      cl::init(false), cl::cat(cat)};
+
   cl::opt<bool> detectMemories{
       "detect-memories",
       cl::desc("Detect memories and lower them to `seq.firmem`"),
@@ -379,6 +385,7 @@ static LogicalResult executeWithSources(MLIRContext *context,
   options.debugInfo = opts.debugInfo;
   options.lowerAlwaysAtStarAsComb = opts.lowerAlwaysAtStarAsComb;
   options.lowerAlwaysAtSignalsAsComb = opts.lowerAlwaysAtSignalsAsComb;
+  options.ignoreAssertions = opts.ignoreAssertions;
 
   options.includeDirs = opts.includeDirs;
   options.includeSystemDirs = opts.includeSystemDirs;
