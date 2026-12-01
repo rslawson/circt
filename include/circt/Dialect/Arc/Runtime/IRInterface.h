@@ -173,6 +173,17 @@ ARC_IR_EXPORT int32_t arcRuntimeIR_fopen(const char *fileName, int32_t mode);
 /// task.
 ARC_IR_EXPORT void arcRuntimeIR_fclose(int32_t descriptor);
 
+/// Write the words of a memory to a file, one per line, following the
+/// `$writememh` and `$writememb` system tasks. The memory is laid out as for
+/// `arcRuntimeIR_readMem`. Unless `startAddress` is negative, writing starts at
+/// that address; unless `finishAddress` is negative, it stops at that address.
+ARC_IR_EXPORT void arcRuntimeIR_writeMem(const char *fileName, uint8_t *memory,
+                                         uint64_t numWords, uint32_t wordBits,
+                                         uint32_t wordStride, uint8_t isBinary,
+                                         uint8_t descending, int64_t lowAddress,
+                                         int64_t startAddress,
+                                         int64_t finishAddress);
+
 /// Execute a command in the shell, following the `$system` system function.
 /// Returns the command's exit status, or whether a shell is available if the
 /// command is empty.

@@ -3514,6 +3514,32 @@ def ReadMemBIOp : Builtin<"readmem", [AttrSizedOperandSegments]> {
   let hasVerifier = 1;
 }
 
+def WriteMemBIOp : Builtin<"writemem", [AttrSizedOperandSegments]> {
+  let summary = "Write a memory array to a file";
+  let description = [{
+    Writes the words of a one-dimensional unpacked array of integers to a file
+    using binary or hexadecimal encoding, one word per line. This corresponds
+    to the `$writememb` / `$writememh` system tasks. `dimLow` and
+    `dimDescending` record the declared low bound and direction of the array.
+
+    See IEEE 1800-2017 § 21.5 "Writing memory array data to a file".
+  }];
+  let arguments = (ins
+    StringType:$filename,
+    UnpackedType:$memory,
+    MooreMemBaseAttr:$base,
+    Optional<TwoValuedI32>:$startAddr,
+    Optional<TwoValuedI32>:$finishAddr,
+    I64Attr:$dimLow,
+    BoolAttr:$dimDescending
+  );
+  let assemblyFormat = [{
+    $base $filename `,` $memory
+    (`start` `=` $startAddr^)? (`finish` `=` $finishAddr^)?
+    attr-dict `:` type($memory)
+  }];
+}
+
 def FFlushBIOp : Builtin<"fflush"> {
   let summary = "Flush a descriptor's output buffer";
   let description = [{

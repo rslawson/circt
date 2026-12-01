@@ -1470,6 +1470,49 @@ struct StmtVisitor {
     return success();
   }
 
+  /// Convert a `$writememb`/`$writememh` system task call into a
+  /// `moore.builtin.writemem` op. See IEEE 1800-2017 § 21.5.
+  LogicalResult
+  convertWriteMemTask(std::span<const slang::ast::Expression *const> args,
+                      bool isBinary) {
+    auto i32Ty = moore::IntType::getInt(builder.getContext(), 32);
+    auto filename = context.convertRvalueExpression(
+        *args[0], moore::StringType::get(builder.getContext()));
+    if (!filename)
+      return failure();
+    const auto *arrayTy = args[1]
+                              ->type->getCanonicalType()
+                              .as_if<slang::ast::FixedSizeUnpackedArrayType>();
+    if (!arrayTy || !arrayTy->elementType.isIntegral() ||
+        arrayTy->elementType.getCanonicalType()
+            .as_if<slang::ast::FixedSizeUnpackedArrayType>())
+      return mlir::emitError(loc)
+             << "unsupported: $writemem of " << args[1]->type->toString();
+    auto memory = context.convertRvalueExpression(*args[1]);
+    if (!memory)
+      return failure();
+    Value startAddr, finishAddr;
+    if (args.size() >= 3 &&
+        args[2]->kind != slang::ast::ExpressionKind::EmptyArgument) {
+      startAddr = context.convertRvalueExpression(*args[2], i32Ty);
+      if (!startAddr)
+        return failure();
+    }
+    if (args.size() >= 4 &&
+        args[3]->kind != slang::ast::ExpressionKind::EmptyArgument) {
+      finishAddr = context.convertRvalueExpression(*args[3], i32Ty);
+      if (!finishAddr)
+        return failure();
+    }
+    auto base = isBinary ? moore::MemBase::Binary : moore::MemBase::Hex;
+    moore::WriteMemBIOp::create(
+        builder, loc, filename, memory,
+        moore::MemBaseAttr::get(builder.getContext(), base), startAddr,
+        finishAddr, builder.getI64IntegerAttr(arrayTy->range.lower()),
+        builder.getBoolAttr(arrayTy->range.isDescending()));
+    return success();
+  }
+
   /// Handle the subset of system calls that return no result value. Return
   /// true if the called system task could be handled, false otherwise. Return
   /// failure if an error occurred.
@@ -1832,6 +1875,12 @@ struct StmtVisitor {
           return failure();
       }
       moore::FFlushBIOp::create(builder, loc, fd);
+      return true;
+    }
+
+    if (nameId == ksn::WriteMemH || nameId == ksn::WriteMemB) {
+      if (failed(convertWriteMemTask(args, nameId == ksn::WriteMemB)))
+        return failure();
       return true;
     }
 

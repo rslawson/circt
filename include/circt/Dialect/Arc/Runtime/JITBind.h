@@ -50,6 +50,10 @@ struct APICallbacks {
   void (*fnFclose)(int32_t descriptor);
   int32_t (*fnFread)(int32_t descriptor, uint64_t *value, uint32_t numBits);
   int32_t (*fnSystem)(const char *command);
+  void (*fnWriteMem)(const char *fileName, uint8_t *memory, uint64_t numWords,
+                     uint32_t wordBits, uint32_t wordStride, uint8_t isBinary,
+                     uint8_t descending, int64_t lowAddress,
+                     int64_t startAddress, int64_t finishAddress);
   uint8_t *(*fnGetFileStream)(int32_t descriptor);
   void (*fnFlushStream)(uint8_t *stream);
   void (*fnFlushAll)();
@@ -107,6 +111,7 @@ struct APICallbacks {
   static constexpr char symNameFclose[] = "arcRuntimeIR_fclose";
   static constexpr char symNameFread[] = "arcRuntimeIR_fread";
   static constexpr char symNameSystem[] = "arcRuntimeIR_system";
+  static constexpr char symNameWriteMem[] = "arcRuntimeIR_writeMem";
   static constexpr char symNameGetFileStream[] = "arcRuntimeIR_getFileStream";
   static constexpr char symNameFlushStream[] = "arcRuntimeIR_flushStream";
   static constexpr char symNameFlushAll[] = "arcRuntimeIR_flushAll";

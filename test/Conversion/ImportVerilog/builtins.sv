@@ -1928,3 +1928,11 @@ function void StrobeBuiltins(int fd, int x);
   // CHECK: moore.builtin.fdisplay
   $fstrobe(fd, "%d", x);
 endfunction
+
+// CHECK-LABEL: func.func private @WriteMemBuiltins(
+function void WriteMemBuiltins(logic [7:0] mem [3:0]);
+  // CHECK: moore.builtin.writemem hex {{%.+}}, %arg0 {dimDescending = true, dimLow = 0 : i64} : uarray<4 x l8>
+  $writememh("mem.hex", mem);
+  // CHECK: moore.builtin.writemem bin {{%.+}}, %arg0 start = {{%.+}} finish = {{%.+}} {dimDescending = true, dimLow = 0 : i64} : uarray<4 x l8>
+  $writememb("mem.bin", mem, 1, 2);
+endfunction

@@ -3639,6 +3639,21 @@ struct PlusArgsValueBIOpConversion
   }
 };
 
+struct WriteMemBIOpConversion : public OpConversionPattern<WriteMemBIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(WriteMemBIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::SVWriteMemOp>(
+        op, adaptor.getFilename(), adaptor.getMemory(),
+        rewriter.getBoolAttr(op.getBase() == MemBase::Binary),
+        adaptor.getStartAddr(), adaptor.getFinishAddr(), op.getDimLowAttr(),
+        op.getDimDescendingAttr());
+    return success();
+  }
+};
+
 struct SystemBIOpConversion : public OpConversionPattern<SystemBIOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -4472,6 +4487,7 @@ static void populateOpConversion(ConversionPatternSet &patterns,
     FCloseBIOpConversion,
     FReadBIOpConversion,
     SystemBIOpConversion,
+    WriteMemBIOpConversion,
     FFlushBIOpConversion,
     ReadMemBIOpConversion,
 

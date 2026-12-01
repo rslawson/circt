@@ -2497,6 +2497,15 @@ func.func @FOpenWithMode(%arg0: !moore.string) {
   return
 }
 
+// CHECK-LABEL: func.func @SystemAndWriteMem
+func.func @SystemAndWriteMem(%arg0: !moore.string, %arg1: !moore.uarray<4 x l8>) {
+  // CHECK: sim.system %arg0
+  %0 = moore.builtin.system %arg0
+  // CHECK: sim.sv.writemem %arg0, %arg1 {dimDescending = true, dimLow = 0 : i64} : !hw.array<4xi8>
+  moore.builtin.writemem hex %arg0, %arg1 {dimDescending = true, dimLow = 0 : i64} : uarray<4 x l8>
+  return
+}
+
 // CHECK-LABEL: func.func @FRead
 func.func @FRead(%arg0: !moore.i32, %arg1: !moore.l12) {
   // CHECK: sim.sv.fread %arg0, %arg1 : i12

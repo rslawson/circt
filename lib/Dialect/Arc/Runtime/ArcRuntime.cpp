@@ -521,6 +521,43 @@ void arcRuntimeIR_readMem(const char *fileName, uint8_t *memory,
       });
 }
 
+void arcRuntimeIR_writeMem(const char *fileName, uint8_t *memory,
+                           uint64_t numWords, uint32_t wordBits,
+                           uint32_t wordStride, uint8_t isBinary,
+                           uint8_t descending, int64_t lowAddress,
+                           int64_t startAddress, int64_t finishAddress) {
+  std::error_code ec;
+  llvm::raw_fd_ostream os(fileName, ec);
+  if (ec) {
+    llvm::errs() << "Error: cannot open file `" << fileName
+                 << "` for $writemem: " << ec.message() << "\n";
+    return;
+  }
+  int64_t highAddress = lowAddress + static_cast<int64_t>(numWords) - 1;
+  int64_t firstAddress = startAddress >= 0 ? startAddress : lowAddress;
+  int64_t lastAddress = finishAddress >= 0 ? finishAddress : highAddress;
+  int64_t step = lastAddress < firstAddress ? -1 : 1;
+  unsigned numBytes = (wordBits + 7) / 8;
+  unsigned numDigits = isBinary ? wordBits : (wordBits + 3) / 4;
+  for (int64_t address = firstAddress;; address += step) {
+    if (address >= lowAddress && address <= highAddress) {
+      auto index = descending ? address - lowAddress : highAddress - address;
+      auto *ptr = memory + index * wordStride;
+      llvm::APInt word(numBytes * 8, 0);
+      for (unsigned i = 0; i < numBytes; ++i)
+        word.insertBits(uint64_t(ptr[i]), i * 8, 8);
+      word = word.trunc(wordBits);
+      llvm::SmallString<64> digits;
+      word.toString(digits, isBinary ? 2 : 16, /*Signed=*/false);
+      for (unsigned i = digits.size(); i < numDigits; ++i)
+        os << '0';
+      os << llvm::StringRef(digits).lower() << "\n";
+    }
+    if (address == lastAddress)
+      break;
+  }
+}
+
 // --- File I/O ---
 
 namespace {
@@ -739,6 +776,7 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_fclose,
                                              &arcRuntimeIR_fread,
                                              &arcRuntimeIR_system,
+                                             &arcRuntimeIR_writeMem,
                                              &arcRuntimeIR_getFileStream,
                                              &arcRuntimeIR_flushStream,
                                              &arcRuntimeIR_flushAll,

@@ -1556,6 +1556,33 @@ def SVFCloseOp : SimOp<"sv.fclose", [ProceduralOp]> {
   let assemblyFormat = "$fd attr-dict";
 }
 
+def SVWriteMemOp : SimOp<"sv.writemem", [AttrSizedOperandSegments,
+                                          ProceduralOp]> {
+  let summary = "Write a memory to a file as with $writememb/$writememh";
+  let description = [{
+    Writes the words of a one-dimensional memory of integers to a file, one
+    word per line, in binary if `isBinary` is set and in hexadecimal otherwise,
+    following the `$writememb`/`$writememh` system tasks (IEEE 1800-2017
+    § 21.5). `dimLow` and `dimDescending` record the declared low bound and
+    direction of the memory. The memory is an array, or a reference to one
+    after `arc-lower-arrays`.
+  }];
+  let arguments = (ins
+    DynamicStringType:$filename,
+    AnyType:$memory,
+    DefaultValuedAttr<BoolAttr, "false">:$isBinary,
+    Optional<I32>:$startAddr,
+    Optional<I32>:$finishAddr,
+    I64Attr:$dimLow,
+    BoolAttr:$dimDescending
+  );
+  let assemblyFormat = [{
+    $filename `,` $memory
+    (`start` `=` $startAddr^)? (`finish` `=` $finishAddr^)?
+    attr-dict `:` type($memory)
+  }];
+}
+
 def SystemOp : SimOp<"system", [ProceduralOp]> {
   let summary = "Execute a shell command";
   let description = [{

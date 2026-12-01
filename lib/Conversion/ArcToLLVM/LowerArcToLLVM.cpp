@@ -1606,19 +1606,19 @@ emitReadMemCall(ConversionPatternRewriter &rewriter, Operation *op,
                 const TypeConverter *typeConverter, Value filename,
                 Value memory, IntegerType elementType, uint64_t numElements,
                 bool isBinary, bool descending, int64_t lowAddress,
-                Value startAddr, Value finishAddr) {
+                Value startAddr, Value finishAddr,
+                StringRef symbolName = runtime::APICallbacks::symNameReadMem) {
   auto loc = op->getLoc();
   auto *context = rewriter.getContext();
   auto ptrType = LLVM::LLVMPointerType::get(context);
   auto i8Type = rewriter.getI8Type();
   auto i32Type = rewriter.getI32Type();
   auto i64Type = rewriter.getI64Type();
-  auto func =
-      LLVM::lookupOrCreateFn(rewriter, op->getParentOfType<ModuleOp>(),
-                             runtime::APICallbacks::symNameReadMem,
-                             {ptrType, ptrType, i64Type, i32Type, i32Type,
-                              i8Type, i8Type, i64Type, i64Type, i64Type},
-                             LLVM::LLVMVoidType::get(context));
+  auto func = LLVM::lookupOrCreateFn(
+      rewriter, op->getParentOfType<ModuleOp>(), symbolName,
+      {ptrType, ptrType, i64Type, i32Type, i32Type, i8Type, i8Type, i64Type,
+       i64Type, i64Type},
+      LLVM::LLVMVoidType::get(context));
   if (failed(func))
     return failure();
 
@@ -2117,6 +2117,32 @@ struct ArrayRefReadMemoryFileOpLowering
             adaptor.getMemory(), elementType, arrayType.getNumElements(),
             op.getIsBinary(), op.getDescending(), op.getLowAddress(),
             adaptor.getStartAddr(), adaptor.getFinishAddr())))
+      return failure();
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+// Lowers `sim.sv.writemem` on an array reference to a call of the runtime
+// library, which writes the words of the array to a file.
+struct SVWriteMemOpLowering : public OpConversionPattern<sim::SVWriteMemOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SVWriteMemOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto arrayType = dyn_cast<arc::ArrayRefType>(op.getMemory().getType());
+    if (!arrayType)
+      return rewriter.notifyMatchFailure(op, "memory is not an array ref");
+    auto elementType = dyn_cast<IntegerType>(arrayType.getElementType());
+    if (!elementType)
+      return rewriter.notifyMatchFailure(op, "only arrays of integers");
+    if (failed(emitReadMemCall(
+            rewriter, op, typeConverter, adaptor.getFilename(),
+            adaptor.getMemory(), elementType, arrayType.getNumElements(),
+            op.getIsBinary(), op.getDimDescending(), op.getDimLow(),
+            adaptor.getStartAddr(), adaptor.getFinishAddr(),
+            runtime::APICallbacks::symNameWriteMem)))
       return failure();
     rewriter.eraseOp(op);
     return success();
@@ -3129,6 +3155,7 @@ void LowerArcToLLVMPass::runOnOperation() {
     SVFReadOpLowering,
     SystemOpLowering,
     SVReadMemOpLowering,
+    SVWriteMemOpLowering,
     ArrayRefReadMemoryFileOpLowering,
     GetNextWakeupOpLowering,
     IsTerminatedOpLowering,

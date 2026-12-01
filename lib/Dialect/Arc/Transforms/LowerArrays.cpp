@@ -536,6 +536,7 @@ struct ConvertTrivially : public OpConversionPattern<Op> {
 
 using ConvertAllocState = ConvertTrivially<arc::AllocStateOp>;
 using ConvertStateReadElement = ConvertTrivially<arc::StateReadElementOp>;
+using ConvertSVWriteMem = ConvertTrivially<sim::SVWriteMemOp>;
 using ConvertStateWriteElement = ConvertTrivially<arc::StateWriteElementOp>;
 using ConvertRootInput = ConvertTrivially<arc::RootInputOp>;
 using ConvertRootOutput = ConvertTrivially<arc::RootOutputOp>;
@@ -640,8 +641,9 @@ void LowerArraysPass::runOnOperation() {
            ConvertArrayGet, ConvertArrayInject, ConvertArraySlice,
            ConvertArrayConcat, ConvertArrayCreate, ConvertStorageGet,
            ConvertMux, ConvertAllocState, ConvertStateReadElement,
-           ConvertStateWriteElement, ConvertRootInput, ConvertRootOutput,
-           ConvertUnrealizedConversionCast>(converter, &getContext());
+           ConvertStateWriteElement, ConvertSVWriteMem, ConvertRootInput,
+           ConvertRootOutput, ConvertUnrealizedConversionCast>(converter,
+                                                               &getContext());
   patterns.add<ConvertSVReadMem, ConvertStateRead, ConvertStateWrite>(
       converter, &getContext(), inPlaceOps);
 
