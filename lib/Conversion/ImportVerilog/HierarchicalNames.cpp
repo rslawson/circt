@@ -11,11 +11,14 @@
 using namespace circt;
 using namespace ImportVerilog;
 
-/// Traverse the instance body.
+/// Traverse the instance body. Statements marked as bad are visited as well,
+/// since they are converted if they only contain warnings, such as a force of a
+/// select of a variable.
 namespace {
 struct InstBodyVisitor
     : public slang::ast::ASTVisitor<InstBodyVisitor,
-                                    slang::ast::VisitFlags::AllGood> {
+                                    slang::ast::VisitFlags::AllGood |
+                                        slang::ast::VisitFlags::Bad> {
   InstBodyVisitor(
       Context &context, const slang::ast::Symbol &outermostModule,
       DenseSet<const slang::ast::InstanceBodySymbol *> &visitedBodies)
@@ -29,6 +32,11 @@ struct InstBodyVisitor
     for (auto *conn : instNode.getPortConnections())
       if (auto *connExpr = conn->getExpression())
         connExpr->visit(*this);
+  }
+
+  void handle(const slang::ast::InvalidStatement &stmt) {
+    if (stmt.child)
+      stmt.child->visit(*this);
   }
 
   void handle(const slang::ast::HierarchicalValueExpression &expr) {

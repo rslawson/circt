@@ -604,6 +604,24 @@ struct ExprVisitor {
     auto resultType =
         isLvalue ? moore::RefType::get(cast<moore::UnpackedType>(type)) : type;
 
+    // Dynamic selections wider than the selected value are always out of
+    // bounds, which can only occur in code that is never executed, such as a
+    // branch on a parameter. Writes to such selections are discarded, and reads
+    // yield zero. Constant selections keep their in-bounds bits.
+    auto valueType = value.getType();
+    if (isLvalue)
+      valueType = cast<moore::RefType>(valueType).getNestedType();
+    auto valueBits = cast<moore::UnpackedType>(valueType).getBitSize();
+    auto resultBits = cast<moore::UnpackedType>(type).getBitSize();
+    if (offsetDyn && valueBits && resultBits && *resultBits > *valueBits) {
+      if (isLvalue)
+        return moore::VariableOp::create(builder, loc,
+                                         cast<moore::RefType>(resultType),
+                                         StringAttr{}, Value{});
+      if (auto intType = dyn_cast<moore::IntType>(type))
+        return moore::ConstantOp::create(builder, loc, intType, 0);
+    }
+
     if (offsetDyn) {
       offsetDyn = getSelectIndex(context, loc, offsetDyn, range);
       if (isLvalue)
@@ -3032,8 +3050,11 @@ Value Context::materializeFixedSizeUnpackedArrayType(
 Value Context::materializeConstant(const slang::ConstantValue &constant,
                                    const slang::ast::Type &type, Location loc) {
 
-  if (auto *arr = type.as_if<slang::ast::FixedSizeUnpackedArrayType>())
+  if (auto *arr = type.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+    if (!constant.isUnpacked())
+      return {};
     return materializeFixedSizeUnpackedArrayType(constant, *arr, loc);
+  }
   if (constant.isInteger())
     return materializeSVInt(constant.integer(), type, loc);
   if (constant.isReal() || constant.isShortReal())

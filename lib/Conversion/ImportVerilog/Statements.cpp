@@ -2190,6 +2190,17 @@ struct StmtVisitor {
     return success();
   }
 
+  /// Slang marks statements as invalid if they contain an error, or a force or
+  /// release of a select of a variable, which is reported as a warning
+  /// (`-Wbad-procedural-force`) that can be downgraded. Since the import only
+  /// proceeds if no errors were reported, convert the wrapped statement.
+  LogicalResult visit(const slang::ast::InvalidStatement &stmt) {
+    if (stmt.child)
+      return context.convertStatement(*stmt.child);
+    mlir::emitError(loc, "unsupported invalid statement");
+    return failure();
+  }
+
   /// Emit an error for all other statements.
   template <typename T>
   LogicalResult visit(T &&stmt) {
