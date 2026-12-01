@@ -3002,12 +3002,25 @@ Value Context::materializeFixedSizeUnpackedArrayType(
 
   mlir::OpBuilder::InsertionGuard guard(builder);
 
-  // Add one ConstantOp for every element in the array
+  // Add one ConstantOp for every element in the array. Elements of packed
+  // aggregate types, such as packed structs, are converted from the integer.
+  auto arrayType = dyn_cast<moore::UnpackedArrayType>(type);
+  bool convertElements = arrayType && arrayType.getElementType() != intType &&
+                         arrayType.getSize() == constant.elements().size();
   for (auto elem : constant.elements()) {
     FVInt fvInt = convertSVIntToFVInt(elem.integer());
     constOp = moore::ConstantOp::create(builder, loc, intType, fvInt);
-    elemVals.push_back(constOp.getResult());
+    Value value = constOp.getResult();
+    if (convertElements) {
+      value =
+          materializeConversion(arrayType.getElementType(), value, false, loc);
+      if (!value)
+        return {};
+    }
+    elemVals.push_back(value);
   }
+  if (convertElements)
+    arrType = arrayType;
 
   // Take the result of each ConstantOp and concatenate them into an array (of
   // constant values).

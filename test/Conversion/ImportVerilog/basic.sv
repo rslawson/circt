@@ -5571,3 +5571,19 @@ module NestedArrayParameter;
     return Rot[x][y];
   endfunction
 endmodule
+
+// Parameters holding arrays of packed structs are materialized as constants of
+// the struct type.
+module StructArrayParameter;
+  typedef struct packed { logic [3:0] a; logic [1:0] b; } info_t;
+  localparam info_t Info [2] = '{'{4'h1, 2'd2}, '{4'h3, 2'd0}};
+  // CHECK-LABEL: func.func private @structArrayParameter(
+  // CHECK: [[C0:%.+]] = moore.constant 6 : l6
+  // CHECK: [[S0:%.+]] = moore.sbv_to_packed [[C0]] : struct<{a: l4, b: l2}>
+  // CHECK: [[C1:%.+]] = moore.constant 12 : l6
+  // CHECK: [[S1:%.+]] = moore.sbv_to_packed [[C1]] : struct<{a: l4, b: l2}>
+  // CHECK: moore.array_create [[S0]], [[S1]] : !moore.struct<{a: l4, b: l2}>, !moore.struct<{a: l4, b: l2}> -> uarray<2 x struct<{a: l4, b: l2}>>
+  function automatic logic [3:0] structArrayParameter(int i);
+    return Info[i].a;
+  endfunction
+endmodule
