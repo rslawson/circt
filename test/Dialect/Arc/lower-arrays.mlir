@@ -243,3 +243,33 @@ func.func @test_nested_array_call(%a: !hw.array<2xarray<2xi8>>) -> !hw.array<2xa
   %0 = func.call @test_nested_array_result(%a) : (!hw.array<2xarray<2xi8>>) -> !hw.array<2xarray<2xi8>>
   return %0 : !hw.array<2xarray<2xi8>>
 }
+
+// Memories loaded from files that are read from a state and written back to
+// it are updated in place in the state.
+// CHECK-LABEL: func.func @ReadMemInPlace
+// CHECK-SAME: (%arg0: !arc.state<!arc.arrayref<4xi8>>, %arg1: !sim.dstring)
+func.func @ReadMemInPlace(%state: !arc.state<!hw.array<4xi8>>, %name: !sim.dstring) {
+  // CHECK-NEXT: [[MEM:%.+]] = arc.state_read %arg0 : <!arc.arrayref<4xi8>>
+  // CHECK-NEXT: arc.arrayref.read_memory_file %arg1, [[MEM]]
+  // CHECK-NEXT: return
+  %0 = arc.state_read %state : <!hw.array<4xi8>>
+  %1 = sim.sv.readmem %name, %0 {dimDescending = array<i1: true>, dimLows = array<i64: 0>} : !hw.array<4xi8>
+  arc.state_write %state = %1 : <!hw.array<4xi8>>
+  return
+}
+
+// Elements of arrays read from a state are read directly from the state.
+// CHECK-LABEL: func.func @ReadStateElements
+func.func @ReadStateElements(%state: !arc.state<!hw.array<4xi8>>, %idx: i2, %v: !hw.array<4xi8>) -> (i8, i8) {
+  // CHECK: [[COPY:%.+]] = arc.arrayref.copy
+  // CHECK-NEXT: [[A:%.+]] = arc.state_read_element %arg0[%arg1]
+  %0 = arc.state_read %state : <!hw.array<4xi8>>
+  %1 = hw.array_get %0[%idx] : !hw.array<4xi8>, i2
+  // An intervening write prevents reading the element directly.
+  // CHECK-NEXT: arc.state_write %arg0
+  // CHECK: [[B:%.+]] = arc.arrayref.get [[COPY]][
+  arc.state_write %state = %v : <!hw.array<4xi8>>
+  %2 = hw.array_get %0[%idx] : !hw.array<4xi8>, i2
+  // CHECK: return [[A]], [[B]]
+  return %1, %2 : i8, i8
+}

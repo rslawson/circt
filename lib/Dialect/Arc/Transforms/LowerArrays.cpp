@@ -25,6 +25,7 @@
 #include "mlir/IR/Location.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Support/LogicalResult.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -221,16 +222,21 @@ struct ConvertArrayInject : public OpConversionPattern<ArrayInjectOp> {
 };
 
 /// Lower loading a memory from a file to an in-place update of a copy of the
-/// memory, instead of passing the memory by value.
+/// memory, instead of passing the memory by value. Memories read from a state
+/// and written back to it are updated in place in the state.
 struct ConvertSVReadMem : public OpConversionPattern<sim::SVReadMemOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ConvertSVReadMem(const TypeConverter &converter, MLIRContext *context,
+                   const DenseSet<Operation *> &inPlaceOps)
+      : OpConversionPattern(converter, context), inPlaceOps(inPlaceOps) {}
 
   LogicalResult
   matchAndRewrite(sim::SVReadMemOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     if (!isa<ArrayRefType>(adaptor.getMemory().getType()))
       return failure();
-    Value dest = cloneArrayRef(adaptor.getMemory(), rewriter, op.getLoc());
+    Value dest = adaptor.getMemory();
+    if (!inPlaceOps.contains(op))
+      dest = cloneArrayRef(dest, rewriter, op.getLoc());
     ArrayRefReadMemoryFileOp::create(
         rewriter, op.getLoc(), adaptor.getFilename(), dest, op.getIsBinary(),
         op.getDimDescending()[0], op.getDimLows()[0], adaptor.getStartAddr(),
@@ -238,6 +244,8 @@ struct ConvertSVReadMem : public OpConversionPattern<sim::SVReadMemOp> {
     rewriter.replaceOp(op, dest);
     return success();
   }
+
+  const DenseSet<Operation *> &inPlaceOps;
 };
 
 struct ConvertArraySlice : public OpConversionPattern<ArraySliceOp> {
@@ -397,7 +405,9 @@ struct OptimizeReturnOfAlloc : public OpRewritePattern<func::ReturnOp> {
 };
 
 struct ConvertStateRead : public OpConversionPattern<StateReadOp> {
-  using OpConversionPattern<StateReadOp>::OpConversionPattern;
+  ConvertStateRead(const TypeConverter &converter, MLIRContext *context,
+                   const DenseSet<Operation *> &inPlaceOps)
+      : OpConversionPattern(converter, context), inPlaceOps(inPlaceOps) {}
 
   LogicalResult
   matchAndRewrite(StateReadOp op, OpAdaptor adaptor,
@@ -407,12 +417,106 @@ struct ConvertStateRead : public OpConversionPattern<StateReadOp> {
     if (failed(result))
       return failure();
 
-    // For correctness we need to copy the read state into a local array.
+    // For correctness we need to copy the read state into a local array,
+    // unless it is updated in place.
     Value resultValue = result.value()->getResult(0);
-    rewriter.replaceOp(op, cloneArrayRef(resultValue, rewriter, op.getLoc()));
+    if (!inPlaceOps.contains(op))
+      resultValue = cloneArrayRef(resultValue, rewriter, op.getLoc());
+    rewriter.replaceOp(op, resultValue);
     return success();
   }
+
+  const DenseSet<Operation *> &inPlaceOps;
 };
+
+/// Writes of a state updated in place are redundant.
+struct ConvertStateWrite : public OpConversionPattern<StateWriteOp> {
+  ConvertStateWrite(const TypeConverter &converter, MLIRContext *context,
+                    const DenseSet<Operation *> &inPlaceOps)
+      : OpConversionPattern(converter, context), inPlaceOps(inPlaceOps) {}
+
+  LogicalResult
+  matchAndRewrite(StateWriteOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (inPlaceOps.contains(op)) {
+      rewriter.eraseOp(op);
+      return success();
+    }
+    auto result = convertOpResultTypes(op, adaptor.getOperands(),
+                                       *this->getTypeConverter(), rewriter);
+    if (failed(result))
+      return failure();
+    rewriter.replaceOp(op, *result);
+    return success();
+  }
+
+  const DenseSet<Operation *> &inPlaceOps;
+};
+
+/// Read individual elements of a state directly, where an array read from the
+/// state is only used to extract elements, with nothing in between accessing
+/// memory. Otherwise the entire array is copied, which for large memories may
+/// not fit on the stack.
+static void readStateElements(Operation *root) {
+  SmallVector<StateReadOp> readOps;
+  root->walk([&](StateReadOp op) {
+    if (auto type = dyn_cast<ArrayType>(op.getType()))
+      if (!isa<ArrayType>(type.getElementType()))
+        readOps.push_back(op);
+  });
+  for (auto readOp : readOps) {
+    for (auto *user : llvm::make_early_inc_range(readOp->getUsers())) {
+      auto getOp = dyn_cast<ArrayGetOp>(user);
+      if (!getOp || getOp->getBlock() != readOp->getBlock() ||
+          getOp->isBeforeInBlock(readOp))
+        continue;
+      bool accessesMemory = false;
+      for (auto *between = readOp->getNextNode(); between != getOp;
+           between = between->getNextNode())
+        if (!isMemoryEffectFree(between)) {
+          accessesMemory = true;
+          break;
+        }
+      if (accessesMemory)
+        continue;
+      OpBuilder builder(getOp);
+      auto elementOp =
+          StateReadElementOp::create(builder, getOp.getLoc(), getOp.getType(),
+                                     readOp.getState(), getOp.getIndex());
+      getOp.replaceAllUsesWith(elementOp.getResult());
+      getOp.erase();
+    }
+    if (readOp->use_empty())
+      readOp.erase();
+  }
+}
+
+/// Find memories loaded from a file that are read from a state and written back
+/// to the same state, with nothing in between accessing memory. These can be
+/// loaded in place in the state, rather than in a copy of the memory, which for
+/// large memories may not fit on the stack. Adds the state read, the load, and
+/// the state write to `inPlaceOps`.
+static void findInPlaceReadMems(Operation *root,
+                                DenseSet<Operation *> &inPlaceOps) {
+  root->walk([&](sim::SVReadMemOp op) {
+    auto readOp = op.getMemory().getDefiningOp<StateReadOp>();
+    if (!readOp || !readOp->hasOneUse() || !op->hasOneUse())
+      return;
+    auto writeOp = dyn_cast<StateWriteOp>(*op->user_begin());
+    if (!writeOp || writeOp.getState() != readOp.getState() ||
+        writeOp.getTraceTapModel() || readOp->getBlock() != op->getBlock() ||
+        writeOp->getBlock() != op->getBlock() || writeOp->isBeforeInBlock(op) ||
+        op->isBeforeInBlock(readOp))
+      return;
+    for (auto *between = readOp->getNextNode(); between != writeOp;
+         between = between->getNextNode())
+      if (between != op && !isMemoryEffectFree(between))
+        return;
+    inPlaceOps.insert(readOp);
+    inPlaceOps.insert(op);
+    inPlaceOps.insert(writeOp);
+  });
+}
 
 template <typename Op>
 struct ConvertTrivially : public OpConversionPattern<Op> {
@@ -431,7 +535,6 @@ struct ConvertTrivially : public OpConversionPattern<Op> {
 };
 
 using ConvertAllocState = ConvertTrivially<arc::AllocStateOp>;
-using ConvertStateWrite = ConvertTrivially<arc::StateWriteOp>;
 using ConvertStateReadElement = ConvertTrivially<arc::StateReadElementOp>;
 using ConvertStateWriteElement = ConvertTrivially<arc::StateWriteElementOp>;
 using ConvertRootInput = ConvertTrivially<arc::RootInputOp>;
@@ -529,14 +632,18 @@ void LowerArraysPass::runOnOperation() {
   cf::populateCFStructuralTypeConversionsAndLegality(converter, patterns,
                                                      target);
 
-  patterns.add<
-      ConvertFunc, ConvertReturn, ConvertCall, ConvertAggregateConstant,
-      ConvertArrayGet, ConvertArrayInject, ConvertArraySlice, ConvertSVReadMem,
-      ConvertArrayConcat, ConvertArrayCreate, ConvertStorageGet, ConvertMux,
-      ConvertAllocState, ConvertStateRead, ConvertStateWrite,
-      ConvertStateReadElement, ConvertStateWriteElement, ConvertRootInput,
-      ConvertRootOutput, ConvertUnrealizedConversionCast>(converter,
-                                                          &getContext());
+  readStateElements(getOperation());
+  DenseSet<Operation *> inPlaceOps;
+  findInPlaceReadMems(getOperation(), inPlaceOps);
+  patterns
+      .add<ConvertFunc, ConvertReturn, ConvertCall, ConvertAggregateConstant,
+           ConvertArrayGet, ConvertArrayInject, ConvertArraySlice,
+           ConvertArrayConcat, ConvertArrayCreate, ConvertStorageGet,
+           ConvertMux, ConvertAllocState, ConvertStateReadElement,
+           ConvertStateWriteElement, ConvertRootInput, ConvertRootOutput,
+           ConvertUnrealizedConversionCast>(converter, &getContext());
+  patterns.add<ConvertSVReadMem, ConvertStateRead, ConvertStateWrite>(
+      converter, &getContext(), inPlaceOps);
 
   ConversionConfig config;
   config.allowPatternRollback = false;
