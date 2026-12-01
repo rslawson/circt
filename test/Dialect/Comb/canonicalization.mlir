@@ -2579,3 +2579,55 @@ hw.module @ExtractConcatSelfLoop(in %a: i4, out o: i4) {
   %1 = comb.extract %0 from 0 : (i8) -> i4
   hw.output %1 : i4
 }
+
+// CHECK-LABEL: hw.module @muxOfArrayInjects(
+// CHECK-NEXT:    [[MUX:%.+]] = comb.mux %c, %x, %y : i8
+// CHECK-NEXT:    [[INJ:%.+]] = hw.array_inject %a[%i], [[MUX]] : !hw.array<4xi8>, i2
+// CHECK-NEXT:    hw.output [[INJ]]
+hw.module @muxOfArrayInjects(in %c: i1, in %a: !hw.array<4xi8>, in %i: i2, in %x: i8, in %y: i8, out o: !hw.array<4xi8>) {
+  %0 = hw.array_inject %a[%i], %x : !hw.array<4xi8>, i2
+  %1 = hw.array_inject %a[%i], %y : !hw.array<4xi8>, i2
+  %2 = comb.mux %c, %0, %1 : !hw.array<4xi8>
+  hw.output %2 : !hw.array<4xi8>
+}
+
+// CHECK-LABEL: hw.module @muxOfArrayInjectsNegative(
+// CHECK-COUNT-2: hw.array_inject
+// CHECK-NEXT:    comb.mux
+hw.module @muxOfArrayInjectsNegative(in %c: i1, in %a: !hw.array<4xi8>, in %i: i2, in %j: i2, in %x: i8, in %y: i8, out o: !hw.array<4xi8>) {
+  %0 = hw.array_inject %a[%i], %x : !hw.array<4xi8>, i2
+  %1 = hw.array_inject %a[%j], %y : !hw.array<4xi8>, i2
+  %2 = comb.mux %c, %0, %1 : !hw.array<4xi8>
+  hw.output %2 : !hw.array<4xi8>
+}
+
+// CHECK-LABEL: hw.module @muxOfStructInjects(
+// CHECK-NEXT:    [[MUX:%.+]] = comb.mux %c, %x, %y : i8
+// CHECK-NEXT:    [[INJ:%.+]] = hw.struct_inject %a["b"], [[MUX]] : !hw.struct<a: i4, b: i8>
+// CHECK-NEXT:    hw.output [[INJ]]
+hw.module @muxOfStructInjects(in %c: i1, in %a: !hw.struct<a: i4, b: i8>, in %x: i8, in %y: i8, out o: !hw.struct<a: i4, b: i8>) {
+  %0 = hw.struct_inject %a["b"], %x : !hw.struct<a: i4, b: i8>
+  %1 = hw.struct_inject %a["b"], %y : !hw.struct<a: i4, b: i8>
+  %2 = comb.mux %c, %0, %1 : !hw.struct<a: i4, b: i8>
+  hw.output %2 : !hw.struct<a: i4, b: i8>
+}
+
+// A loop through injects that overwrite every element of an array, as
+// produced by assigning all elements of an array in a combinational loop.
+// CHECK-LABEL: hw.module @muxOfArrayInjectsLoop(
+// CHECK-NEXT:    [[M0:%.+]] = comb.mux %c, %x, %y : i8
+// CHECK-NEXT:    [[ARR0:%.+]] = hw.array_create %z, [[M0]] : i8
+// CHECK-NEXT:    [[ARR1:%.+]] = hw.array_create %w, [[M0]] : i8
+// CHECK-NEXT:    [[M1:%.+]] = comb.mux %d, [[ARR0]], [[ARR1]] : !hw.array<2xi8>
+// CHECK-NEXT:    hw.output [[M1]]
+hw.module @muxOfArrayInjectsLoop(in %c: i1, in %d: i1, in %x: i8, in %y: i8, in %z: i8, in %w: i8, out o: !hw.array<2xi8>) {
+  %c0_i1 = hw.constant 0 : i1
+  %c1_i1 = hw.constant 1 : i1
+  %0 = hw.array_inject %5[%c0_i1], %x : !hw.array<2xi8>, i1
+  %1 = hw.array_inject %5[%c0_i1], %y : !hw.array<2xi8>, i1
+  %2 = comb.mux %c, %0, %1 : !hw.array<2xi8>
+  %3 = hw.array_inject %2[%c1_i1], %z : !hw.array<2xi8>, i1
+  %4 = hw.array_inject %2[%c1_i1], %w : !hw.array<2xi8>, i1
+  %5 = comb.mux %d, %3, %4 : !hw.array<2xi8>
+  hw.output %5 : !hw.array<2xi8>
+}

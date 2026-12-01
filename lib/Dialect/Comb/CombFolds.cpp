@@ -2630,6 +2630,43 @@ static bool foldMuxOfUniformArrays(MuxOp op, PatternRewriter &rewriter) {
   return true;
 }
 
+/// If both arguments of the mux inject an element at the same index into the
+/// same array, or a field into the same struct, inject the mux of the elements
+/// instead.
+///
+///   mux(cond, inject(a, i, x), inject(a, i, y)) -> inject(a, i, mux(cond, x,
+///   y))
+static bool foldMuxOfInjects(MuxOp op, PatternRewriter &rewriter) {
+  if (auto trueInject = op.getTrueValue().getDefiningOp<hw::ArrayInjectOp>()) {
+    auto falseInject = op.getFalseValue().getDefiningOp<hw::ArrayInjectOp>();
+    if (!falseInject || trueInject.getInput() != falseInject.getInput() ||
+        trueInject.getIndex() != falseInject.getIndex())
+      return false;
+    auto element = rewriter.createOrFold<MuxOp>(
+        op.getLoc(), op.getCond(), trueInject.getElement(),
+        falseInject.getElement(), op.getTwoState());
+    replaceOpWithNewOpAndCopyNamehint<hw::ArrayInjectOp>(
+        rewriter, op, trueInject.getInput(), trueInject.getIndex(), element);
+    return true;
+  }
+
+  if (auto trueInject = op.getTrueValue().getDefiningOp<hw::StructInjectOp>()) {
+    auto falseInject = op.getFalseValue().getDefiningOp<hw::StructInjectOp>();
+    if (!falseInject || trueInject.getInput() != falseInject.getInput() ||
+        trueInject.getFieldIndex() != falseInject.getFieldIndex())
+      return false;
+    auto element = rewriter.createOrFold<MuxOp>(
+        op.getLoc(), op.getCond(), trueInject.getNewValue(),
+        falseInject.getNewValue(), op.getTwoState());
+    replaceOpWithNewOpAndCopyNamehint<hw::StructInjectOp>(
+        rewriter, op, trueInject.getInput(), trueInject.getFieldIndexAttr(),
+        element);
+    return true;
+  }
+
+  return false;
+}
+
 /// If the mux condition is an operand to the op defining its true or false
 /// value, replace the condition with 1 or 0.
 static bool assumeMuxCondInOperand(Value muxCond, Value muxValue,
@@ -2925,6 +2962,11 @@ LogicalResult MuxRewriter::matchAndRewrite(MuxOp op,
 
   // mux(cond, repl(n, a1), repl(n, a2)) -> repl(n, mux(cond, a1, a2))
   if (foldMuxOfUniformArrays(op, rewriter))
+    return success();
+
+  // mux(cond, inject(a, i, x), inject(a, i, y)) -> inject(a, i, mux(cond, x,
+  // y))
+  if (foldMuxOfInjects(op, rewriter))
     return success();
 
   // mux(cond, opA(cond), opB(cond)) -> mux(cond, opA(1), opB(0))
