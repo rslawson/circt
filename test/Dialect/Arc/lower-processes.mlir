@@ -925,3 +925,60 @@ hw.module @ProjectionConstIndex() {
 hw.module @ClockedAssert(in %clk: i1, in %a: i1, in %en: i1) {
   verif.clocked_assert %a if %en, posedge %clk : i1
 }
+
+// Blocks receiving different signals, delays, or messages from their
+// predecessors, as created by merging identical blocks, are duplicated for each
+// predecessor, such that the accessed signal, the delay, and the message are
+// known in each copy.
+// CHECK-LABEL: arc.coroutine.define @MergedBlocks.llhd.process
+// CHECK-SAME: (%arg0: i1, %arg1: !llhd.ref<i8>, %arg2: i8, %arg3: !llhd.ref<i8>)
+// CHECK-DAG: [[T0:%.+]] = llhd.constant_time <0ns, 1d>
+// CHECK-DAG: [[T1:%.+]] = llhd.constant_time <1ns, 0d>
+// CHECK-DAG: [[A:%.+]] = sim.fmt.literal "a"
+// CHECK-DAG: [[B:%.+]] = sim.fmt.literal "b"
+// CHECK: cf.cond_br %arg0, ^[[BB_A:.+]], ^[[BB_B:[^ ]+]]
+// CHECK: ^[[BB_B]]:
+// CHECK-NEXT: sim.proc.print [[B]]
+// CHECK-NEXT: llhd.drv %arg1, %arg2 after [[T1]] : i8
+// CHECK: ^[[BB_A]]:
+// CHECK-NEXT: sim.proc.print [[A]]
+// CHECK-NEXT: llhd.drv %arg3, %arg2 after [[T0]] : i8
+// CHECK: arc.coroutine.instance @MergedBlocks.llhd.process(%c, %s1, %v, %s0)
+hw.module @MergedBlocks(in %c: i1, in %v: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %s0 = llhd.sig %c0_i8 : <i8>
+  %s1 = llhd.sig %c0_i8 : <i8>
+  llhd.process {
+    %t0 = llhd.constant_time <0ns, 1d>
+    %t1 = llhd.constant_time <1ns, 0d>
+    %a = sim.fmt.literal "a"
+    %b = sim.fmt.literal "b"
+    cf.cond_br %c, ^bb1(%s0, %t0, %a : !llhd.ref<i8>, !llhd.time, !sim.fstring), ^bb1(%s1, %t1, %b : !llhd.ref<i8>, !llhd.time, !sim.fstring)
+  ^bb1(%r: !llhd.ref<i8>, %t: !llhd.time, %m: !sim.fstring):
+    sim.proc.print %m
+    llhd.drv %r, %v after %t : i8
+    llhd.halt
+  }
+  hw.output
+}
+
+// Drives with a delay selected from two delays are split into one drive per
+// delay.
+// CHECK-LABEL: arc.coroutine.define @SelectedDelay.llhd.process
+// CHECK-DAG: [[T0:%.+]] = llhd.constant_time <0ns, 1d>
+// CHECK-DAG: [[T1:%.+]] = llhd.constant_time <1ns, 0d>
+// CHECK-DAG: [[NOTC:%.+]] = comb.xor %arg0, %true
+// CHECK-DAG: llhd.drv %arg1, %arg2 after [[T0]] if %arg0 : i8
+// CHECK-DAG: llhd.drv %arg1, %arg2 after [[T1]] if [[NOTC]] : i8
+hw.module @SelectedDelay(in %c: i1, in %v: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %s = llhd.sig %c0_i8 : <i8>
+  llhd.process {
+    %t0 = llhd.constant_time <0ns, 1d>
+    %t1 = llhd.constant_time <1ns, 0d>
+    %t = arith.select %c, %t0, %t1 : !llhd.time
+    llhd.drv %s, %v after %t : i8
+    llhd.halt
+  }
+  hw.output
+}

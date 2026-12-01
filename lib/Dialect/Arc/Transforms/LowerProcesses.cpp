@@ -59,6 +59,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -102,7 +103,9 @@ private:
   Region &getBody() { return op->getRegion(0); }
   SmallVector<Value> createZeroResults(OpBuilder &builder, Location loc);
   void replaceUnreachables();
-  void forwardInvariantReferences();
+  void forwardStaticArguments();
+  void duplicateStaticArgumentBlocks();
+  void splitSelectedDelays();
   LogicalResult expandCoroutineCalls();
   void collectCaptures();
   void createCoroutine();
@@ -200,17 +203,23 @@ SmallVector<Value> ProcessLowering::createZeroResults(OpBuilder &builder,
   return values;
 }
 
-/// Replace block arguments holding signal references with the reference
-/// itself, if all predecessors pass the same reference defined outside of the
-/// body. Signal accesses can only be lowered if the accessed signal is known.
-void ProcessLowering::forwardInvariantReferences() {
+/// Check whether values of a type have to be known statically to lower the
+/// ops using them, such as signal references, delays, and format strings.
+static bool isStaticType(Type type) {
+  return isa<llhd::RefType, llhd::TimeType, sim::FormatStringType>(type);
+}
+
+/// Replace block arguments of a static type with the value itself, if all
+/// predecessors pass the same value, and the value is defined outside of the
+/// body or the block has a single predecessor.
+void ProcessLowering::forwardStaticArguments() {
   auto &body = op->getRegion(0);
   for (auto &block : body) {
     if (block.isEntryBlock())
       continue;
     for (int argIdx = block.getNumArguments() - 1; argIdx >= 0; --argIdx) {
       auto arg = block.getArgument(argIdx);
-      if (!isa<llhd::RefType>(arg.getType()))
+      if (!isStaticType(arg.getType()))
         continue;
       // Collect the incoming values from all predecessors.
       // The successor operands of `llhd.wait` are its destination operands.
@@ -241,14 +250,101 @@ void ProcessLowering::forwardInvariantReferences() {
         }
         incoming = value;
       }
+      // A value defined in the body can only be forwarded if it dominates
+      // the block, which is the case if the block has a single predecessor.
       if (!invariant || !incoming ||
-          body.isAncestor(incoming.getParentRegion()))
+          (body.isAncestor(incoming.getParentRegion()) &&
+           !block.getSinglePredecessor()))
         continue;
       arg.replaceAllUsesWith(incoming);
       for (auto &use : llvm::make_early_inc_range(block.getUses()))
         getOperands(use)->erase(argIdx);
       block.eraseArgument(argIdx);
     }
+  }
+}
+
+/// Duplicate blocks with arguments of a static type for each of their
+/// predecessors, such that `forwardStaticArguments` can forward the value
+/// each copy receives. Such blocks are created by canonicalization, which
+/// merges identical blocks accessing different signals, driving signals with
+/// different delays, or printing different messages, into one block receiving
+/// the signal, delay, or message as an argument. Only blocks whose values are
+/// not used in other blocks are duplicated.
+void ProcessLowering::duplicateStaticArgumentBlocks() {
+  auto &body = getBody();
+  SmallVector<Block *> blocks;
+  for (auto &block : body) {
+    if (block.isEntryBlock() || block.hasNoPredecessors() ||
+        block.getSinglePredecessor())
+      continue;
+    if (llvm::none_of(block.getArgumentTypes(), isStaticType))
+      continue;
+    auto usedOutside = [&](Value value) {
+      return llvm::any_of(value.getUsers(), [&](Operation *user) {
+        return block.findAncestorOpInBlock(*user) == nullptr;
+      });
+    };
+    if (llvm::any_of(block.getArguments(), usedOutside) ||
+        llvm::any_of(block, [&](Operation &op) {
+          return llvm::any_of(op.getResults(), usedOutside);
+        }))
+      continue;
+    // The block must not branch to itself, since the copies would branch to
+    // the original block.
+    if (llvm::is_contained(block.getSuccessors(), &block))
+      continue;
+    blocks.push_back(&block);
+  }
+
+  for (auto *block : blocks) {
+    SmallVector<BlockOperand *> uses;
+    for (auto &use : block->getUses())
+      uses.push_back(&use);
+    for (auto *use : llvm::drop_begin(uses)) {
+      auto *copy = new Block();
+      body.getBlocks().insertAfter(block->getIterator(), copy);
+      IRMapping mapping;
+      for (auto arg : block->getArguments())
+        mapping.map(arg, copy->addArgument(arg.getType(), arg.getLoc()));
+      for (auto &op : *block)
+        copy->push_back(op.clone(mapping));
+      use->set(copy);
+    }
+  }
+}
+
+/// Split drives whose delay is selected from two delays into one drive per
+/// delay, enabled by the select's condition. Canonicalization creates such
+/// selects when merging blocks that drive a signal with different delays, but
+/// drives can only be lowered if their delay is known.
+void ProcessLowering::splitSelectedDelays() {
+  SmallVector<llhd::DriveOp> driveOps;
+  getBody().walk([&](llhd::DriveOp op) {
+    if (op.getTime().getDefiningOp<arith::SelectOp>())
+      driveOps.push_back(op);
+  });
+  while (!driveOps.empty()) {
+    auto driveOp = driveOps.pop_back_val();
+    auto selectOp = driveOp.getTime().getDefiningOp<arith::SelectOp>();
+    if (!selectOp)
+      continue;
+    auto loc = driveOp.getLoc();
+    OpBuilder builder(driveOp);
+    Value cond = selectOp.getCondition();
+    Value notCond = comb::XorOp::create(
+        builder, loc, cond, hw::ConstantOp::create(builder, loc, APInt(1, 1)));
+    if (auto enable = driveOp.getEnable()) {
+      cond = comb::AndOp::create(builder, loc, enable, cond);
+      notCond = comb::AndOp::create(builder, loc, enable, notCond);
+    }
+    for (auto [time, enable] : {std::pair(selectOp.getTrueValue(), cond),
+                                std::pair(selectOp.getFalseValue(), notCond)})
+      driveOps.push_back(llhd::DriveOp::create(
+          builder, loc, driveOp.getSignal(), driveOp.getValue(), time, enable));
+    driveOp.erase();
+    if (selectOp->use_empty())
+      selectOp.erase();
   }
 }
 
@@ -928,7 +1024,10 @@ LogicalResult ProcessLowering::run() {
   // arguments below, which would leave their branches with missing operands.
   IRRewriter rewriter(op->getContext());
   (void)eraseUnreachableBlocks(rewriter, op->getRegions());
-  forwardInvariantReferences();
+  forwardStaticArguments();
+  duplicateStaticArgumentBlocks();
+  forwardStaticArguments();
+  splitSelectedDelays();
   replaceUnreachables();
   if (failed(expandCoroutineCalls()))
     return failure();
