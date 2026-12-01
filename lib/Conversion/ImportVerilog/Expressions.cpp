@@ -2815,17 +2815,17 @@ Context::buildHierValueKey(
     return std::nullopt;
 
   const slang::ast::InstanceSymbol *firstInst = nullptr;
-  SmallVector<StringRef, 4> names;
+  SmallVector<std::string, 4> names;
   for (auto &elem : expr.ref.path) {
     if (auto *inst = elem.symbol->as_if<slang::ast::InstanceSymbol>()) {
       if (!firstInst) {
         firstInst = inst;
       } else {
-        names.push_back(inst->name);
+        names.push_back(getInstancePathName(*inst));
       }
     }
   }
-  names.push_back(expr.symbol.name);
+  names.push_back(std::string(expr.symbol.name));
   std::string hierName = llvm::join(names, ".");
 
   if (!firstInst)

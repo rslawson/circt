@@ -60,6 +60,20 @@ static void recordDPIExportDirectives(Context &context,
   syntax->visit(visitor);
 }
 
+/// Collect the instances of an array of instances, including the instances of
+/// nested arrays, in the order of their declaration.
+static void collectInstanceArrayElements(
+    const slang::ast::InstanceArraySymbol &array,
+    SmallVectorImpl<const slang::ast::InstanceSymbol *> &elements) {
+  for (const auto *element : array.elements) {
+    if (const auto *inst = element->as_if<slang::ast::InstanceSymbol>())
+      elements.push_back(inst);
+    else if (const auto *nested =
+                 element->as_if<slang::ast::InstanceArraySymbol>())
+      collectInstanceArrayElements(*nested, elements);
+  }
+}
+
 static void guessNamespacePrefix(const slang::ast::Symbol &symbol,
                                  SmallString<64> &prefix) {
   if (symbol.kind != slang::ast::SymbolKind::Package)
@@ -617,10 +631,11 @@ struct ModuleVisitor : public BaseVisitor {
     SmallDenseMap<const PortSymbol *, Value> portValues;
     portValues.reserve(moduleType.getNumPorts());
 
-    // Map each InterfacePortSymbol to the connected interface instance.
-    SmallDenseMap<const slang::ast::InterfacePortSymbol *,
-                  const slang::ast::InstanceSymbol *>
-        ifaceConnMap;
+    // Map each interface port to the connected interface instance, or array of
+    // interface instances. Ports are identified by name, since the module may
+    // have been declared from the body of another instance of the module,
+    // whose port symbols are distinct.
+    llvm::StringMap<const slang::ast::Symbol *> ifaceConnMap;
 
     for (const auto *con : instNode.getPortConnections()) {
       const auto *expr = con->getExpression();
@@ -765,10 +780,8 @@ struct ModuleVisitor : public BaseVisitor {
       if (const auto *ifacePort =
               con->port.as_if<slang::ast::InterfacePortSymbol>()) {
         auto ifaceConn = con->getIfaceConn();
-        const auto *connInst =
-            ifaceConn.first->as_if<slang::ast::InstanceSymbol>();
-        if (connInst)
-          ifaceConnMap[ifacePort] = connInst;
+        if (ifaceConn.first)
+          ifaceConnMap[ifacePort->name] = ifaceConn.first;
         continue;
       }
 
@@ -799,13 +812,30 @@ struct ModuleVisitor : public BaseVisitor {
       if (!fp.bodySym || !fp.origin)
         continue;
       // Find which interface instance is connected to this port.
-      auto it = ifaceConnMap.find(fp.origin);
+      auto it = ifaceConnMap.find(fp.origin->name);
       if (it == ifaceConnMap.end()) {
         mlir::emitError(loc)
             << "no interface connection for port `" << fp.name << "`";
         return failure();
       }
-      const auto *connInst = it->second;
+      // For arrays of interfaces, pick the instance in the connected array.
+      const auto *connInst = it->second->as_if<slang::ast::InstanceSymbol>();
+      if (fp.arrayIndex) {
+        connInst = nullptr;
+        if (const auto *array =
+                it->second->as_if<slang::ast::InstanceArraySymbol>()) {
+          SmallVector<const slang::ast::InstanceSymbol *> elements;
+          collectInstanceArrayElements(*array, elements);
+          if (*fp.arrayIndex < elements.size())
+            connInst = elements[*fp.arrayIndex];
+        }
+      }
+      if (!connInst) {
+        mlir::emitError(loc)
+            << "unsupported interface connection for port `" << fp.name << "` ("
+            << slang::ast::toString(it->second->kind) << ")";
+        return failure();
+      }
       // Look up the InterfaceLowering for that instance.
       auto *ifaceLowering = context.interfaceInstances.lookup(connInst);
       if (!ifaceLowering) {
@@ -813,14 +843,18 @@ struct ModuleVisitor : public BaseVisitor {
             << "interface instance `" << connInst->name << "` was not expanded";
         return failure();
       }
-      // Find the expanded SSA value for this body member.
-      auto valIt = ifaceLowering->expandedMembers.find(fp.bodySym);
-      if (valIt == ifaceLowering->expandedMembers.end()) {
+      // Find the expanded SSA value for this body member. The members of
+      // different instances of an interface are distinct symbols, so fall back
+      // to looking up the member by name.
+      Value val = ifaceLowering->expandedMembers.lookup(fp.bodySym);
+      if (!val)
+        val = ifaceLowering->expandedMembersByName.lookup(
+            builder.getStringAttr(fp.bodySym->name));
+      if (!val) {
         mlir::emitError(loc)
             << "unresolved interface port signal `" << fp.name << "`";
         return failure();
       }
-      Value val = valIt->second;
       if (fp.direction == hw::ModulePort::Output) {
         outputValues[*fp.outputIdx] = val;
       } else {
@@ -1333,6 +1367,26 @@ struct ModulePredeclaration {
       return success();
     }
 
+    // Expand each instance of an array of interface instances, with the
+    // instance's position in the array as part of its name.
+    if (const auto *arrayNode =
+            member.as_if<slang::ast::InstanceArraySymbol>()) {
+      SmallVector<const slang::ast::InstanceSymbol *> elements;
+      collectInstanceArrayElements(*arrayNode, elements);
+      for (auto [index, element] : llvm::enumerate(elements)) {
+        if (element->body.getDefinition().definitionKind !=
+            slang::ast::DefinitionKind::Interface)
+          return success();
+        auto prefix =
+            (Twine(blockNamePrefix) + arrayNode->name + "_" + Twine(index))
+                .str();
+        if (failed(ModuleVisitor(context, loc, prefix)
+                       .expandInterfaceInstance(*element)))
+          return failure();
+      }
+      return success();
+    }
+
     if (const auto *genNode = member.as_if<slang::ast::GenerateBlockSymbol>())
       return predeclareInterfaceGenerateBlock(*genNode, blockNamePrefix);
 
@@ -1710,17 +1764,15 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
       return success();
     };
 
-    // Lambda to handle interface ports by flattening them into individual
-    // signal ports. Uses modport directions if a modport is specified,
-    // otherwise treats all signals as inout (ref type)
-    auto handleIfacePort = [&](const slang::ast::InterfacePortSymbol
-                                   &ifacePort) {
+    // Lambda to flatten an interface instance connected to an interface port
+    // into individual signal ports. Uses modport directions if a modport is
+    // specified, otherwise treats all signals as inout (ref type).
+    auto flattenIfaceInstance =
+        [&](const slang::ast::InterfacePortSymbol &ifacePort,
+            const slang::ast::InstanceSymbol *ifaceInst,
+            const slang::ast::ModportSymbol *modportSym, StringRef portPrefix,
+            std::optional<unsigned> arrayIndex) -> LogicalResult {
       auto portLoc = convertLocation(ifacePort.location);
-      auto [connSym, modportSym] = ifacePort.getConnection();
-      const auto *ifaceInst =
-          connSym ? connSym->as_if<slang::ast::InstanceSymbol>() : nullptr;
-      auto portPrefix = (Twine(ifacePort.name) + "_").str();
-
       if (modportSym) {
         // Modport specified: iterate modport members for signal directions.
         for (const auto &member : modportSym->members()) {
@@ -1750,42 +1802,81 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
           }
           lowering.ifacePorts.push_back(
               {name, dir, type, portLoc, arg, &ifacePort, mpp->internalSymbol,
-               ifaceInst, mpp, ifaceOutputIdx, ifaceInputIdx});
+               ifaceInst, mpp, arrayIndex, ifaceOutputIdx, ifaceInputIdx});
         }
-      } else {
-        // No modport: iterate interface body for all variables and nets.
-        // Treat them all as inout (input with ref type).
-        const auto *instSym = connSym->as_if<slang::ast::InstanceSymbol>();
-        if (!instSym) {
-          mlir::emitError(portLoc)
-              << "unsupported interface port connection for `" << ifacePort.name
-              << "`";
+        return success();
+      }
+
+      // No modport: iterate interface body for all variables and nets.
+      // Treat them all as inout (input with ref type).
+      if (!ifaceInst) {
+        mlir::emitError(portLoc)
+            << "unsupported interface port connection for `" << ifacePort.name
+            << "`";
+        return failure();
+      }
+      for (const auto &member : ifaceInst->body.members()) {
+        const slang::ast::Type *slangType = nullptr;
+        const slang::ast::Symbol *bodySym = nullptr;
+        if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
+          slangType = &var->getType();
+          bodySym = var;
+        } else if (const auto *net = member.as_if<slang::ast::NetSymbol>()) {
+          slangType = &net->getType();
+          bodySym = net;
+        } else {
+          continue;
+        }
+        auto type = convertType(*slangType);
+        if (!type)
           return failure();
-        }
-        for (const auto &member : instSym->body.members()) {
-          const slang::ast::Type *slangType = nullptr;
-          const slang::ast::Symbol *bodySym = nullptr;
-          if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
-            slangType = &var->getType();
-            bodySym = var;
-          } else if (const auto *net = member.as_if<slang::ast::NetSymbol>()) {
-            slangType = &net->getType();
-            bodySym = net;
-          } else {
-            continue;
-          }
-          auto type = convertType(*slangType);
-          if (!type)
+        auto name =
+            builder.getStringAttr(Twine(portPrefix) + StringRef(bodySym->name));
+        auto refType = moore::RefType::get(cast<moore::UnpackedType>(type));
+        modulePorts.push_back({name, refType, hw::ModulePort::Input});
+        auto arg = block->addArgument(refType, portLoc);
+        lowering.ifacePorts.push_back({name, hw::ModulePort::Input, refType,
+                                       portLoc, arg, &ifacePort, bodySym,
+                                       ifaceInst, nullptr, arrayIndex,
+                                       std::nullopt, inputIdx++});
+      }
+      return success();
+    };
+
+    // Lambda to handle interface ports. Ports of arrays of interfaces are
+    // flattened for each interface instance in the connected array.
+    auto handleIfacePort =
+        [&](const slang::ast::InterfacePortSymbol &ifacePort) -> LogicalResult {
+      auto [connSym, modportSym] = ifacePort.getConnection();
+      const auto *arraySym =
+          connSym ? connSym->as_if<slang::ast::InstanceArraySymbol>() : nullptr;
+      if (!arraySym)
+        return flattenIfaceInstance(
+            ifacePort,
+            connSym ? connSym->as_if<slang::ast::InstanceSymbol>() : nullptr,
+            modportSym, (Twine(ifacePort.name) + "_").str(), std::nullopt);
+
+      SmallVector<const slang::ast::InstanceSymbol *> elements;
+      collectInstanceArrayElements(*arraySym, elements);
+      for (auto [index, element] : llvm::enumerate(elements)) {
+        // Use the modport of the same name in each instance.
+        const slang::ast::ModportSymbol *elementModport = nullptr;
+        if (modportSym) {
+          if (auto *sym = element->body.find(modportSym->name))
+            elementModport = sym->as_if<slang::ast::ModportSymbol>();
+          if (!elementModport) {
+            mlir::emitError(convertLocation(ifacePort.location))
+                << "missing modport `" << modportSym->name
+                << "` in interface array element of port `" << ifacePort.name
+                << "`";
             return failure();
-          auto name = builder.getStringAttr(Twine(portPrefix) +
-                                            StringRef(bodySym->name));
-          auto refType = moore::RefType::get(cast<moore::UnpackedType>(type));
-          modulePorts.push_back({name, refType, hw::ModulePort::Input});
-          auto arg = block->addArgument(refType, portLoc);
-          lowering.ifacePorts.push_back(
-              {name, hw::ModulePort::Input, refType, portLoc, arg, &ifacePort,
-               bodySym, instSym, nullptr, std::nullopt, inputIdx++});
+          }
         }
+        if (failed(flattenIfaceInstance(
+                ifacePort, element, elementModport,
+                (Twine(ifacePort.name) + "_" + Twine(index) + "_").str(),
+                index)))
+          return failure();
       }
       return success();
     };
@@ -2060,20 +2151,26 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
       auto name = hierPath.hierName.getValue();
       if (auto dot = name.find("."); dot != llvm::StringRef::npos) {
         auto innerName = builder.getStringAttr(name.drop_front(dot + 1));
-        for (auto &member : module->members())
+        SmallVector<const slang::ast::InstanceSymbol *> insts;
+        for (auto &member : module->members()) {
           if (auto *inst = member.as_if<slang::ast::InstanceSymbol>())
-            if (llvm::StringRef(inst->name.data(), inst->name.size()) ==
-                name.take_front(dot)) {
-              hierValue = hierValueSymbols.lookup({inst, innerName});
-              // Interface instances are expanded into this module, such that
-              // their members are values in this module.
-              if (auto *lowering = interfaceInstances.lookup(inst)) {
-                auto it = lowering->expandedMembersByName.find(innerName);
-                if (it != lowering->expandedMembersByName.end())
-                  hierValue = it->second;
-              }
-              break;
+            insts.push_back(inst);
+          else if (auto *array =
+                       member.as_if<slang::ast::InstanceArraySymbol>())
+            collectInstanceArrayElements(*array, insts);
+        }
+        for (auto *inst : insts)
+          if (getInstancePathName(*inst) == name.take_front(dot)) {
+            hierValue = hierValueSymbols.lookup({inst, innerName});
+            // Interface instances are expanded into this module, such that
+            // their members are values in this module.
+            if (auto *lowering = interfaceInstances.lookup(inst)) {
+              auto it = lowering->expandedMembersByName.find(innerName);
+              if (it != lowering->expandedMembersByName.end())
+                hierValue = it->second;
             }
+            break;
+          }
       } else if (auto *sym =
                      module->find(std::string_view(name.data(), name.size()))) {
         // A dot-free path names a symbol declared directly in this module.

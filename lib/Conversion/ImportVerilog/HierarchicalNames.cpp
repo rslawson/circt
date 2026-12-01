@@ -141,8 +141,9 @@ struct InstBodyVisitor
       for (size_t i = 0; i < instChain.size(); ++i) {
         addHierPath(canonChain[i], hierName,
                     slang::ast::ArgumentDirection::Out);
-        hierName = builder.getStringAttr(instChain[i]->name + llvm::Twine(".") +
-                                         hierName.getValue());
+        hierName =
+            builder.getStringAttr(getInstancePathName(*instChain[i]) +
+                                  llvm::Twine(".") + hierName.getValue());
       }
       if (commonInstBody == outermostInstBody)
         return;
@@ -159,8 +160,9 @@ struct InstBodyVisitor
             collectHierarchicalPaths(parentInstBody);
         };
     if (!commonInstBody || commonInstBody == currentInstBody)
-      hierName = builder.getStringAttr(currentInstBody->parentInstance->name +
-                                       llvm::Twine(".") + hierName.getValue());
+      hierName = builder.getStringAttr(
+          getInstancePathName(*currentInstBody->parentInstance) +
+          llvm::Twine(".") + hierName.getValue());
     collectHierarchicalPaths(outermostInstBody);
   }
 

@@ -150,3 +150,37 @@ module InterfacePortConversion(input bit clk, output logic seen);
   // CHECK: %[[CONV]] = moore.int_to_logic %clk : i1
   // CHECK: moore.output %[[SEEN]] : !moore.l1
 endmodule
+
+// Arrays of interface instances are expanded instance by instance, and can be
+// connected to ports of arrays of interfaces, which are flattened for each
+// instance in the array.
+interface arr_if;
+  logic [7:0] data;
+  modport src(output data);
+  modport dst(input data);
+endinterface
+
+// CHECK-LABEL: moore.module private @ArrIfProducer(
+// CHECK-SAME: out ports_0_data : !moore.l8, out ports_1_data : !moore.l8
+module ArrIfProducer(arr_if.src ports [2]);
+  assign ports[0].data = 8'h10;
+  assign ports[1].data = 8'h11;
+endmodule
+
+// CHECK-LABEL: moore.module private @ArrIfConsumer(
+// CHECK-SAME: in %ports_0_data : !moore.l8, in %ports_1_data : !moore.l8
+module ArrIfConsumer(arr_if.dst ports [2], output logic [7:0] sum);
+  // CHECK: moore.add %ports_0_data, %ports_1_data
+  assign sum = ports[0].data + ports[1].data;
+endmodule
+
+// CHECK-LABEL: moore.module @ArrIfTop(
+module ArrIfTop(output logic [7:0] sum);
+  // CHECK: %buses_0_data = moore.assigned_variable %p.ports_0_data : l8
+  // CHECK: %buses_1_data = moore.assigned_variable %p.ports_1_data : l8
+  // CHECK: %p.ports_0_data, %p.ports_1_data = moore.instance "p" @ArrIfProducer()
+  // CHECK: moore.instance "c" @ArrIfConsumer(ports_0_data: %buses_0_data: !moore.l8, ports_1_data: %buses_1_data: !moore.l8)
+  arr_if buses [2] ();
+  ArrIfProducer p(.ports(buses));
+  ArrIfConsumer c(.ports(buses), .sum(sum));
+endmodule

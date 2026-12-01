@@ -56,6 +56,18 @@ struct PortLowering {
   std::optional<unsigned> inputIdx;
 };
 
+/// Get the name of an instance for use in hierarchical names. Instances in
+/// arrays of instances have no name of their own, and are named after the
+/// array and their indices in it, such as `arr_1_2`.
+inline std::string getInstancePathName(const slang::ast::InstanceSymbol &inst) {
+  if (!inst.name.empty() || inst.arrayPath.empty())
+    return std::string(inst.name);
+  std::string name(inst.getArrayName());
+  for (auto index : inst.arrayPath)
+    name += "_" + std::to_string(index);
+  return name;
+}
+
 /// Lowering information for a single signal flattened from an interface port.
 struct FlattenedIfacePort {
   StringAttr name;
@@ -76,6 +88,9 @@ struct FlattenedIfacePort {
   /// not the underlying interface body variable, so we register both keys in
   /// `valueSymbols` to make the lookup find this port's `BlockArgument`.
   const slang::ast::Symbol *modportPortSym = nullptr;
+  /// For ports of arrays of interfaces, the position of the connected
+  /// interface instance among the leaf elements of the array.
+  std::optional<unsigned> arrayIndex;
   /// Slot index in the module signature; see `PortLowering::outputIdx`.
   std::optional<unsigned> outputIdx;
   std::optional<unsigned> inputIdx;
