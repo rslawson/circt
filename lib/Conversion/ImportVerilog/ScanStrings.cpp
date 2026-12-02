@@ -245,8 +245,14 @@ struct ScanStringParser {
       return success();
     }
 
-    auto mooreIntTy =
-        llvm::dyn_cast<moore::IntType>(context.convertType(*destExpr->type));
+    // Destinations of other packed types, such as packed arrays and structs,
+    // receive an integer of the same width.
+    auto destTy = context.convertType(*destExpr->type);
+    auto mooreIntTy = llvm::dyn_cast<moore::IntType>(destTy);
+    if (auto packedTy = llvm::dyn_cast<moore::PackedType>(destTy);
+        !mooreIntTy && packedTy && packedTy.getBitSize())
+      mooreIntTy = moore::IntType::get(
+          builder.getContext(), *packedTy.getBitSize(), packedTy.getDomain());
     if (!mooreIntTy)
       return mlir::emitError(loc)
              << "destination of integer scan specifier must be an integer";
@@ -255,11 +261,17 @@ struct ScanStringParser {
     auto op = moore::ScanIntOp::create(builder, loc, scanStringTy, mlirIntTy,
                                        matchedTy, cursor, format, maxWidth);
     cursor = op.getRemaining();
-    auto mooreVal = moore::FromBuiltinIntOp::create(builder, loc, op.getValue())
-                        .getResult();
+    Value mooreVal =
+        moore::FromBuiltinIntOp::create(builder, loc, op.getValue());
     if (mooreIntTy.getDomain() == moore::Domain::FourValued)
-      mooreVal = moore::IntToLogicOp::create(builder, loc, mooreIntTy, mooreVal)
-                     .getResult();
+      mooreVal =
+          moore::IntToLogicOp::create(builder, loc, mooreIntTy, mooreVal);
+    if (destTy != mooreIntTy) {
+      mooreVal = context.materializeConversion(destTy, mooreVal,
+                                               /*isSigned=*/false, loc);
+      if (!mooreVal)
+        return failure();
+    }
     assignments.push_back({destExpr, mooreVal, op.getMatched()});
     return success();
   }

@@ -11,6 +11,7 @@ module top;
     string line, word;
     logic [95:0] wide;
     byte c;
+    struct packed { logic [1:0][7:0] blk; logic [3:0] n; } vec;
 
     fd = $fopen("vectors.txt", "r");
     code = $fgets(line, fd);
@@ -43,5 +44,10 @@ module top;
     code = $sscanf("1010 777 ff", "%b %o %x", d, wide, c);
     // CHECK: bases code=3 d=10 wide=511 c=255
     $display("bases code=%0d d=%0d wide=%0d c=%0d", code, d, wide, $unsigned(c));
+
+    // Integers can be scanned into packed arrays and structs.
+    code = $sscanf("abcd5", "%h", vec);
+    // CHECK: packed code=1 blk=abcd n=5
+    $display("packed code=%0d blk=%h n=%h", code, vec.blk, vec.n);
   end
 endmodule
