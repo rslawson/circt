@@ -1416,14 +1416,17 @@ moore.module @WaitLevel() {
   %a = moore.variable : <i1>
   %b = moore.variable : <i8>
 
-  // A level wait on a single signal.
+  // A level wait on a single signal. The condition is checked once before
+  // the wait, and again after each wait, such that the wait block has two
+  // predecessors.
   // CHECK: llhd.process {
-  // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
+  // CHECK:   [[V0:%.+]] = llhd.prb
+  // CHECK:   cf.cond_br [[V0]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
+  // CHECK: ^[[WAIT]]:
+  // CHECK:   llhd.wait ({{.+}} : i1), ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[V:%.+]] = llhd.prb
-  // CHECK:   cf.cond_br [[V]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
-  // CHECK: ^[[WAIT]]:
-  // CHECK:   llhd.wait ({{.+}} : i1), ^[[CHECK]]
+  // CHECK:   cf.cond_br [[V]], ^[[RESUME]], ^[[WAIT]]
   // CHECK: ^[[RESUME]]:
   // CHECK:   func.call @dummyA()
   // CHECK:   llhd.halt
@@ -1438,11 +1441,14 @@ moore.module @WaitLevel() {
 
   // A level wait on a condition computed from multiple signals.
   // CHECK: llhd.process {
-  // CHECK: ^[[CHECK2:[a-z0-9]+]]:
   // CHECK:   comb.icmp
   // CHECK:   comb.and
   // CHECK:   cf.cond_br
-  // CHECK:   llhd.wait ({{.+}}, {{.+}} : i1, i8), ^[[CHECK2]]
+  // CHECK:   llhd.wait ({{.+}}, {{.+}} : i1, i8), ^[[CHECK2:[a-z0-9]+]]
+  // CHECK: ^[[CHECK2]]:
+  // CHECK:   comb.icmp
+  // CHECK:   comb.and
+  // CHECK:   cf.cond_br
   moore.procedure initial {
     moore.wait_level {
       %0 = moore.read %a : ref<i1>
@@ -1459,12 +1465,12 @@ moore.module @WaitLevel() {
 moore.module @WaitLevelConstant() {
   // A constant condition has nothing to observe, and resumes immediately.
   // CHECK: llhd.process {
-  // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
-  // CHECK: ^[[CHECK]]:
   // CHECK:   [[TRUE:%.+]] = hw.constant true
   // CHECK:   cf.cond_br [[TRUE]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
   // CHECK: ^[[WAIT]]:
-  // CHECK:   llhd.wait ^[[CHECK]]
+  // CHECK:   llhd.wait ^[[CHECK:[a-z0-9]+]]
+  // CHECK: ^[[CHECK]]:
+  // CHECK:   cf.cond_br {{%.+}}, ^[[RESUME]], ^[[WAIT]]
   // CHECK: ^[[RESUME]]:
   // CHECK:   llhd.halt
   moore.procedure initial {
@@ -1482,12 +1488,13 @@ moore.module @WaitLevelFourState(in %in : !moore.l1) {
   // 4-state variable condition, probed inside the body and observed outside.
   // CHECK: [[OBS:%.+]] = llhd.prb %x : i1
   // CHECK: llhd.process {
-  // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
+  // CHECK:   [[V0:%.+]] = llhd.prb %x : i1
+  // CHECK:   cf.cond_br [[V0]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
+  // CHECK: ^[[WAIT]]:
+  // CHECK:   llhd.wait ([[OBS]] : i1), ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[V:%.+]] = llhd.prb %x : i1
-  // CHECK:   cf.cond_br [[V]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
-  // CHECK: ^[[WAIT]]:
-  // CHECK:   llhd.wait ([[OBS]] : i1), ^[[CHECK]]
+  // CHECK:   cf.cond_br [[V]], ^[[RESUME]], ^[[WAIT]]
   moore.procedure initial {
     moore.wait_level {
       %0 = moore.read %x : ref<l1>
@@ -1498,11 +1505,11 @@ moore.module @WaitLevelFourState(in %in : !moore.l1) {
 
   // Condition defined outside the process (module port).
   // CHECK: llhd.process {
-  // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
-  // CHECK: ^[[CHECK]]:
   // CHECK:   cf.cond_br %in, ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
   // CHECK: ^[[WAIT]]:
-  // CHECK:   llhd.wait (%in : i1), ^[[CHECK]]
+  // CHECK:   llhd.wait (%in : i1), ^[[CHECK:[a-z0-9]+]]
+  // CHECK: ^[[CHECK]]:
+  // CHECK:   cf.cond_br %in, ^[[RESUME]], ^[[WAIT]]
   moore.procedure initial {
     moore.wait_level {
       moore.detect_level %in : l1
@@ -1516,22 +1523,26 @@ moore.module @WaitLevelMultiple(in %a : !moore.i1, in %b : !moore.i1) {
   // Several waits in one process, with code in between and after.
   // CHECK: llhd.process {
   // CHECK:   call @dummyA()
-  // CHECK:   cf.br ^[[A_CHECK:[a-z0-9]+]]
-  // CHECK: ^[[A_CHECK]]:
   // CHECK:   call @dummyB()
   // CHECK:   call @dummyC()
   // CHECK:   cf.cond_br %a, ^[[A_RESUME:[a-z0-9]+]], ^[[A_WAIT:[a-z0-9]+]]
   // CHECK: ^[[A_WAIT]]:
-  // CHECK:   llhd.wait (%a : i1), ^[[A_CHECK]]
+  // CHECK:   llhd.wait (%a : i1), ^[[A_CHECK:[a-z0-9]+]]
+  // CHECK: ^[[A_CHECK]]:
+  // CHECK:   call @dummyB()
+  // CHECK:   call @dummyC()
+  // CHECK:   cf.cond_br %a, ^[[A_RESUME]], ^[[A_WAIT]]
   // CHECK: ^[[A_RESUME]]:
   // CHECK:   call @dummyA()
-  // CHECK:   cf.br ^[[B_CHECK:[a-z0-9]+]]
-  // CHECK: ^[[B_CHECK]]:
   // CHECK:   call @dummyB()
   // CHECK:   call @dummyC()
   // CHECK:   cf.cond_br %b, ^[[B_RESUME:[a-z0-9]+]], ^[[B_WAIT:[a-z0-9]+]]
   // CHECK: ^[[B_WAIT]]:
-  // CHECK:   llhd.wait (%b : i1), ^[[B_CHECK]]
+  // CHECK:   llhd.wait (%b : i1), ^[[B_CHECK:[a-z0-9]+]]
+  // CHECK: ^[[B_CHECK]]:
+  // CHECK:   call @dummyB()
+  // CHECK:   call @dummyC()
+  // CHECK:   cf.cond_br %b, ^[[B_RESUME]], ^[[B_WAIT]]
   // CHECK: ^[[B_RESUME]]:
   // CHECK:   call @dummyA()
   // CHECK:   llhd.halt
@@ -1556,11 +1567,11 @@ moore.module @WaitLevelMultiple(in %a : !moore.i1, in %b : !moore.i1) {
   // CHECK: llhd.process {
   // CHECK:   cf.br ^[[LOOP:[a-z0-9]+]]
   // CHECK: ^[[LOOP]]:
-  // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
-  // CHECK: ^[[CHECK]]:
   // CHECK:   cf.cond_br %a, ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
   // CHECK: ^[[WAIT]]:
-  // CHECK:   llhd.wait (%a : i1), ^[[CHECK]]
+  // CHECK:   llhd.wait (%a : i1), ^[[CHECK:[a-z0-9]+]]
+  // CHECK: ^[[CHECK]]:
+  // CHECK:   cf.cond_br %a, ^[[RESUME]], ^[[WAIT]]
   // CHECK: ^[[RESUME]]:
   // CHECK:   cf.br ^[[LOOP]]
   moore.procedure always {
@@ -1587,12 +1598,13 @@ moore.module @WaitLevelNoDetect() {
 moore.module @WaitLevelMultipleDetects(in %a : !moore.i1, in %b : !moore.i1) {
   // Multiple levels resume the process if any of them is true.
   // CHECK: llhd.process {
-  // CHECK:   cf.br ^[[CHECK:[a-z0-9]+]]
+  // CHECK:   [[OR0:%.+]] = comb.or bin %a, %b
+  // CHECK:   cf.cond_br [[OR0]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
+  // CHECK: ^[[WAIT]]:
+  // CHECK:   llhd.wait (%a, %b : i1, i1), ^[[CHECK:[a-z0-9]+]]
   // CHECK: ^[[CHECK]]:
   // CHECK:   [[OR:%.+]] = comb.or bin %a, %b
-  // CHECK:   cf.cond_br [[OR]], ^[[RESUME:[a-z0-9]+]], ^[[WAIT:[a-z0-9]+]]
-  // CHECK: ^[[WAIT]]:
-  // CHECK:   llhd.wait (%a, %b : i1, i1), ^[[CHECK]]
+  // CHECK:   cf.cond_br [[OR]], ^[[RESUME]], ^[[WAIT]]
   moore.procedure initial {
     moore.wait_level {
       moore.detect_level %a : i1

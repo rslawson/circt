@@ -902,20 +902,27 @@ struct WaitLevelOpConversion : public OpConversionPattern<WaitLevelOp> {
     // Block structure after conversion:
     //
     //     opA
-    //     cf.br ^check
-    // ^check:
     //     <body0>
     //     <body1>
     //     %cond = comb.or %cond0, %cond1
     //     cf.cond_br %cond, ^resume, ^wait
     // ^wait:
     //     llhd.wait (<observed values>), ^check
+    // ^check:
+    //     <body0>
+    //     <body1>
+    //     %cond = comb.or %cond0, %cond1
+    //     cf.cond_br %cond, ^resume, ^wait
     // ^resume:
     //     opB
     //
     // All body fragments, including those between `detect_level` ops, are
-    // inlined into `^check` in order. The `detect_level` ops themselves are
-    // replaced by the single `cf.cond_br` at the end of the block.
+    // inlined in order. The `detect_level` ops themselves are replaced by the
+    // single `cf.cond_br` at the end of the block. The body is checked once
+    // before the first wait, and again in `^check`, such that `^wait` has two
+    // predecessors. With a single predecessor, canonicalization would replace
+    // an observed value that is also the condition with a constant false in
+    // `^wait`, which would make the wait never resume.
     auto loc = op.getLoc();
     auto detectOps = llvm::to_vector(op.getBody().getOps<DetectLevelOp>());
 
@@ -938,36 +945,47 @@ struct WaitLevelOpConversion : public OpConversionPattern<WaitLevelOp> {
         typeConverter, rewriter, observeValues);
 
     auto *waitBlock = rewriter.createBlock(resumeBlock);
-    auto *checkBlock = rewriter.createBlock(waitBlock);
-
-    rewriter.setInsertionPoint(op);
-    cf::BranchOp::create(rewriter, loc, checkBlock);
+    auto *checkBlock = rewriter.createBlock(resumeBlock);
 
     rewriter.setInsertionPointToEnd(waitBlock);
     llhd::WaitOp::create(rewriter, loc, ValueRange{}, Value(), observeValues,
                          ValueRange{}, checkBlock);
 
-    rewriter.inlineBlockBefore(&op.getBody().front(), checkBlock,
-                               checkBlock->end());
-    rewriter.eraseOp(op);
+    // Inline the body of a `wait_level` op at the end of a block, and branch
+    // to the resume block if any of its `detect_level` conditions is true, or
+    // to the wait block otherwise.
+    auto emitCheck = [&](WaitLevelOp checkOp, Block *block) -> LogicalResult {
+      auto checkDetectOps =
+          llvm::to_vector(checkOp.getBody().getOps<DetectLevelOp>());
+      rewriter.inlineBlockBefore(&checkOp.getBody().front(), block,
+                                 block->end());
+      rewriter.eraseOp(checkOp);
+      SmallVector<Value> conditions;
+      for (auto detectOp : checkDetectOps) {
+        rewriter.setInsertionPoint(detectOp);
+        auto condition = typeConverter->materializeTargetConversion(
+            rewriter, loc, rewriter.getI1Type(), detectOp.getCondition());
+        if (!condition)
+          return detectOp->emitError() << "cannot convert condition to i1";
+        conditions.push_back(condition);
+        rewriter.eraseOp(detectOp);
+      }
+      rewriter.setInsertionPointToEnd(block);
+      auto triggered = rewriter.createOrFold<comb::OrOp>(loc, conditions, true);
+      cf::CondBranchOp::create(rewriter, loc, triggered, resumeBlock,
+                               waitBlock);
+      return success();
+    };
 
-    // Convert all `detect_level` ops into i1 conditions and resume if any of
-    // them is true.
-    SmallVector<Value> conditions;
-    for (auto detectOp : detectOps) {
-      rewriter.setInsertionPoint(detectOp);
-      auto condition = typeConverter->materializeTargetConversion(
-          rewriter, loc, rewriter.getI1Type(), detectOp.getCondition());
-      if (!condition)
-        return detectOp->emitError() << "cannot convert condition to i1";
-      conditions.push_back(condition);
-      rewriter.eraseOp(detectOp);
-    }
-
-    rewriter.setInsertionPointToEnd(checkBlock);
-    auto triggered = rewriter.createOrFold<comb::OrOp>(loc, conditions, true);
-    cf::CondBranchOp::create(rewriter, loc, triggered, resumeBlock, waitBlock);
-    return success();
+    // Check the condition once before the first wait, on a copy of the body,
+    // and again after every wait.
+    rewriter.setInsertionPoint(op);
+    auto initialCheckOp = cast<WaitLevelOp>(rewriter.clone(*op));
+    auto *opBlock = op->getBlock();
+    rewriter.moveOpBefore(op, checkBlock, checkBlock->end());
+    if (failed(emitCheck(initialCheckOp, opBlock)))
+      return failure();
+    return emitCheck(op, checkBlock);
   }
 };
 
