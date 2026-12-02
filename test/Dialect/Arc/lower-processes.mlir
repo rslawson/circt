@@ -722,6 +722,25 @@ llhd.coroutine private @waitEdges(%clk: !llhd.ref<i1>, %n: i8) -> i8 {
   llhd.return %n : i8
 }
 
+// A signal passed around a loop through block arguments is the coroutine's
+// argument, whose changes are observed by the wait in the loop.
+// CHECK-LABEL: arc.coroutine.define private @waitLoop
+// CHECK-SAME: ([[CLK:%.+]]: !llhd.ref<i1>) -> (i1, i64)
+// CHECK:   llhd.prb [[CLK]]
+// CHECK:   [[MASK:%.+]] = hw.constant true
+// CHECK:   arc.coroutine.yield ([[MASK]], {{%.+}} : i1, i64)
+llhd.coroutine private @waitLoop(%clk: !llhd.ref<i1>) {
+  cf.br ^bb1(%clk : !llhd.ref<i1>)
+^bb1(%c: !llhd.ref<i1>):
+  %p = llhd.prb %c : i1
+  llhd.wait (%p : i1), ^bb2(%c : !llhd.ref<i1>)
+^bb2(%c2: !llhd.ref<i1>):
+  %q = llhd.prb %c2 : i1
+  cf.cond_br %q, ^bb3, ^bb1(%c2 : !llhd.ref<i1>)
+^bb3:
+  llhd.return
+}
+
 // CHECK-LABEL: arc.coroutine.define @CoroutineCalls.llhd.process
 // CHECK-SAME: ([[CLK:%.+]]: !llhd.ref<i1>) -> (i8, i1, i64)
 // CHECK:   [[STATE0:%.+]] = arc.coroutine.undefined_state : <@waitEdges>

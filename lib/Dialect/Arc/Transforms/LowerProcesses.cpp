@@ -215,52 +215,67 @@ static bool isStaticType(Type type) {
 /// body or the block has a single predecessor.
 void ProcessLowering::forwardStaticArguments() {
   auto &body = op->getRegion(0);
-  for (auto &block : body) {
-    if (block.isEntryBlock())
-      continue;
-    for (int argIdx = block.getNumArguments() - 1; argIdx >= 0; --argIdx) {
-      auto arg = block.getArgument(argIdx);
-      if (!isStaticType(arg.getType()))
+  // Forwarding an argument can make the incoming values of other blocks
+  // invariant, for example in loops passing a signal around, so iterate until
+  // nothing changes.
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (auto &block : body) {
+      if (block.isEntryBlock())
         continue;
-      // Collect the incoming values from all predecessors.
-      // The successor operands of `llhd.wait` are its destination operands.
-      auto getOperands =
-          [](BlockOperand &use) -> std::optional<MutableOperandRange> {
-        if (auto waitOp = dyn_cast<llhd::WaitOp>(use.getOwner()))
-          return waitOp.getDestOperandsMutable();
-        if (auto branchOp = dyn_cast<BranchOpInterface>(use.getOwner())) {
-          auto operands = branchOp.getSuccessorOperands(use.getOperandNumber());
-          if (operands.getProducedOperandCount() != 0)
-            return std::nullopt;
-          return operands.getMutableForwardedOperands();
+      for (int argIdx = block.getNumArguments() - 1; argIdx >= 0; --argIdx) {
+        auto arg = block.getArgument(argIdx);
+        if (!isStaticType(arg.getType()))
+          continue;
+        // Collect the incoming values from all predecessors.
+        // The successor operands of `llhd.wait` are its destination operands.
+        auto getOperands =
+            [](BlockOperand &use) -> std::optional<MutableOperandRange> {
+          if (auto waitOp = dyn_cast<llhd::WaitOp>(use.getOwner()))
+            return waitOp.getDestOperandsMutable();
+          if (auto branchOp = dyn_cast<BranchOpInterface>(use.getOwner())) {
+            auto operands =
+                branchOp.getSuccessorOperands(use.getOperandNumber());
+            if (operands.getProducedOperandCount() != 0)
+              return std::nullopt;
+            return operands.getMutableForwardedOperands();
+          }
+          return std::nullopt;
+        };
+        Value incoming;
+        bool invariant = true;
+        for (auto &use : block.getUses()) {
+          auto operands = getOperands(use);
+          if (!operands || operands->size() <= unsigned(argIdx)) {
+            invariant = false;
+            break;
+          }
+          auto value = (*operands)[argIdx].get();
+          // A loop passing the argument back to its own block does not change
+          // its value.
+          if (value == arg)
+            continue;
+          if (incoming && value != incoming) {
+            invariant = false;
+            break;
+          }
+          incoming = value;
         }
-        return std::nullopt;
-      };
-      Value incoming;
-      bool invariant = true;
-      for (auto &use : block.getUses()) {
-        auto operands = getOperands(use);
-        if (!operands || operands->size() <= unsigned(argIdx)) {
-          invariant = false;
-          break;
-        }
-        auto value = (*operands)[argIdx].get();
-        if (incoming && value != incoming) {
-          invariant = false;
-          break;
-        }
-        incoming = value;
+        // A value defined in the body can only be forwarded if it dominates
+        // the block, which is the case if the block has a single predecessor or
+        // the value is defined in the entry block.
+        if (!invariant || !incoming ||
+            (body.isAncestor(incoming.getParentRegion()) &&
+             incoming.getParentBlock() != &body.front() &&
+             !block.getSinglePredecessor()))
+          continue;
+        arg.replaceAllUsesWith(incoming);
+        for (auto &use : llvm::make_early_inc_range(block.getUses()))
+          getOperands(use)->erase(argIdx);
+        block.eraseArgument(argIdx);
+        changed = true;
       }
-      // A value defined in the body can only be forwarded if it dominates
-      // the block, which is the case if the block has a single predecessor.
-      if (!invariant || !incoming ||
-          (body.isAncestor(incoming.getParentRegion()) &&
-           !block.getSinglePredecessor()))
-        continue;
-      arg.replaceAllUsesWith(incoming);
-      for (auto &use : llvm::make_early_inc_range(block.getUses()))
-        getOperands(use)->erase(argIdx);
-      block.eraseArgument(argIdx);
     }
   }
 }
