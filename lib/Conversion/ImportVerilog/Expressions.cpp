@@ -1282,17 +1282,16 @@ struct RvalueExprVisitor : public ExprVisitor {
     if (moore::isIntType(preValue.getType(), 1)) {
       postValue = moore::NotOp::create(builder, loc, preValue).getResult();
     } else {
-
       auto one = moore::ConstantOp::create(
           builder, loc, cast<moore::IntType>(preValue.getType()), 1);
       postValue =
           isInc ? moore::AddOp::create(builder, loc, preValue, one).getResult()
                 : moore::SubOp::create(builder, loc, preValue, one).getResult();
-      auto assignOp =
-          moore::BlockingAssignOp::create(builder, loc, arg, postValue);
-      if (context.variableAssignCallback)
-        context.variableAssignCallback(assignOp);
     }
+    auto assignOp =
+        moore::BlockingAssignOp::create(builder, loc, arg, postValue);
+    if (context.variableAssignCallback)
+      context.variableAssignCallback(assignOp);
 
     if (isPost)
       return preValue;

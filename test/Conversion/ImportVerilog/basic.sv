@@ -3704,7 +3704,9 @@ module UnarySingleBitIncrement (
     input  logic  rst_ni
 );
   // CHECK: [[IQ:%.+]] = moore.variable : <l1>
+  // CHECK: [[J:%.+]] = moore.variable : <l1>
   logic i_q;
+  logic j;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (~rst_ni) begin
@@ -3712,8 +3714,20 @@ module UnarySingleBitIncrement (
     end else begin
       // CHECK: [[PRE:%.+]] = moore.read [[IQ]] : ref<l1>
       // CHECK-NEXT: [[OUT:%.+]] = moore.not [[PRE]]
+      // CHECK-NEXT: moore.blocking_assign [[IQ]], [[OUT]] : l1
       i_q <= ++i_q;
     end
+  end
+
+  always_comb begin
+    // CHECK: [[PRE:%.+]] = moore.read [[J]]
+    // CHECK-NEXT: [[OUT:%.+]] = moore.not [[PRE]]
+    // CHECK-NEXT: moore.blocking_assign [[J]], [[OUT]] : l1
+    j++;
+    // CHECK: [[PRE:%.+]] = moore.read [[J]]
+    // CHECK-NEXT: [[OUT:%.+]] = moore.not [[PRE]]
+    // CHECK-NEXT: moore.blocking_assign [[J]], [[OUT]] : l1
+    --j;
   end
 
 endmodule // UnarySingleBitIncrement
