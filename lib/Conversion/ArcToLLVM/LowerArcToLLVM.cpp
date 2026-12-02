@@ -185,6 +185,25 @@ static std::pair<Value, Value> prepareStateElementAccess(
                                         index, bound);
   }
   auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+
+  // Array references are stored with the padded element stride computed by
+  // `computeLLVMBitWidth`, which may differ from the stride of the
+  // corresponding LLVM array type. Compute the element address from that
+  // stride, as the other operations on array references do.
+  if (auto refType = dyn_cast<ArrayRefType>(stateType.getType())) {
+    auto arrayBitWidth = computeLLVMBitWidth(refType);
+    assert(arrayBitWidth && numElements > 0);
+    auto elementByteWidth =
+        llvm::divideCeil(*arrayBitWidth / numElements, uint64_t(8));
+    Value stride = LLVM::ConstantOp::create(
+        rewriter, loc, i64Type, rewriter.getI64IntegerAttr(elementByteWidth));
+    Value offset = LLVM::MulOp::create(rewriter, loc, index, stride);
+    Value ptr =
+        LLVM::GEPOp::create(rewriter, loc, ptrType, rewriter.getI8Type(), state,
+                            ArrayRef<LLVM::GEPArg>{offset});
+    return {ptr, withinBounds};
+  }
+
   Value ptr = LLVM::GEPOp::create(rewriter, loc, ptrType, arrayType, state,
                                   ArrayRef<LLVM::GEPArg>{0, index});
   return {ptr, withinBounds};

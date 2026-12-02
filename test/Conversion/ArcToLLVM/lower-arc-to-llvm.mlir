@@ -591,6 +591,25 @@ func.func @StateElements(%s: !arc.state<!hw.array<5xi8>>, %t: !arc.state<!hw.arr
   return %0, %1 : i8, i8
 }
 
+// Elements of array references are accessed with the padded element stride of
+// the array reference, which differs from the stride of the LLVM array type.
+// CHECK-LABEL: llvm.func @ArrayRefStateElements
+// CHECK-SAME: (%[[S:.*]]: !llvm.ptr, %[[I:.*]]: i2, %[[V:.*]]: !llvm.struct<(i1, i1, i1)>)
+func.func @ArrayRefStateElements(%s: !arc.state<!arc.arrayref<3x!hw.struct<a: i1, b: i1, c: i1>>>, %i: i2, %v: !hw.struct<a: i1, b: i1, c: i1>) -> !hw.struct<a: i1, b: i1, c: i1> {
+  // CHECK: %[[IDX:.*]] = llvm.zext %[[I]] : i2 to i64
+  // The 3 byte struct is padded to 4 bytes.
+  // CHECK: %[[STRIDE:.*]] = llvm.mlir.constant(4 : i64) : i64
+  // CHECK: %[[OFFSET:.*]] = llvm.mul %[[IDX]], %[[STRIDE]] : i64
+  // CHECK: %[[PTR:.*]] = llvm.getelementptr %[[S]][%[[OFFSET]]] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  // CHECK: llvm.load %[[PTR]] : !llvm.ptr -> !llvm.struct<(i1, i1, i1)>
+  %0 = arc.state_read_element %s[%i] : <!arc.arrayref<3x!hw.struct<a: i1, b: i1, c: i1>>>, i2 -> !hw.struct<a: i1, b: i1, c: i1>
+  // CHECK: llvm.mul {{%.+}}, {{%.+}} : i64
+  // CHECK: llvm.getelementptr %[[S]][{{%.+}}] : (!llvm.ptr, i64) -> !llvm.ptr, i8
+  // CHECK: llvm.store %[[V]], {{%.+}} : !llvm.struct<(i1, i1, i1)>, !llvm.ptr
+  arc.state_write_element %s[%i] = %v : <!arc.arrayref<3x!hw.struct<a: i1, b: i1, c: i1>>>, i2, !hw.struct<a: i1, b: i1, c: i1>
+  return %0 : !hw.struct<a: i1, b: i1, c: i1>
+}
+
 // CHECK-LABEL: llvm.func @ReadMemoryFile
 // CHECK-SAME: (%[[NAME:[^:]*]]: !llvm.ptr, %[[MEM:[^:]*]]: !llvm.ptr
 func.func @ReadMemoryFile(%name: !sim.dstring, %mem: !arc.arrayref<4xi8>) {
