@@ -11,6 +11,7 @@
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Comb/CombDialect.h"
 #include "circt/Dialect/Comb/CombOps.h"
+#include "circt/Dialect/HW/HWDialect.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/Seq/SeqOps.h"
@@ -185,6 +186,10 @@ struct ModuleLowering {
   /// The allocated storage for LLHD signals.
   MapVector<Operation *, SignalStorage> allocatedSignals;
 
+  /// The values continuously assigned to signals, as determined by
+  /// `getContinuousAssignValue`. A null value indicates that a signal's initial
+  /// value is not taken from a continuous assignment.
+  DenseMap<Operation *, Value> continuousAssignValues;
   /// A mapping from unlowered clocks to a value indicating a posedge. This is
   /// used to not create an excessive number of posedge detectors.
   DenseMap<Value, Value> loweredPosedges;
@@ -248,6 +253,7 @@ struct ModuleLowering {
   LogicalResult lowerOp(Operation *op);
   Value getAllocatedState(OpResult result);
   Value detectPosedge(Value clock, Value initialClock);
+  Value getContinuousAssignValue(llhd::SignalOp op);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
   SignalStorage &getSignalStorage(llhd::SignalOp op);
@@ -2346,17 +2352,91 @@ LogicalResult OpLowering::lower(sim::ClockedTerminateOp op) {
   return success();
 }
 
+/// Get the value continuously assigned to a signal, if the signal's only
+/// driver is an unconditional `llhd.assign` of the entire signal in the module,
+/// and the value does not depend on the signal itself. Continuous assignments
+/// are evaluated as part of the initialization of the design, so such a signal
+/// starts out with the assigned value computed from the initial values of
+/// other signals and states, rather than the signal's own initial value. This
+/// avoids spurious changes in the first evaluation, such as a rising edge of a
+/// clock that is continuously assigned from a clock initialized to 1.
+Value ModuleLowering::getContinuousAssignValue(llhd::SignalOp op) {
+  if (auto it = continuousAssignValues.find(op);
+      it != continuousAssignValues.end())
+    return it->second;
+  // Insert a null value first, which also terminates the recursion below for
+  // signals that depend on themselves.
+  continuousAssignValues[op] = {};
+
+  // Find the single driver. Coroutines may receive the signal to read it, for
+  // example through a hierarchical reference. A variable that is continuously
+  // assigned cannot be written by procedures, so they do not drive it.
+  llhd::AssignOp assignOp;
+  for (auto *user : op->getUsers()) {
+    if (isa<llhd::ProbeOp, CoroutineInstanceOp>(user))
+      continue;
+    auto userAssign = dyn_cast<llhd::AssignOp>(user);
+    if (!userAssign || assignOp || userAssign.getEnable() ||
+        userAssign.getSignal() != op.getResult() ||
+        userAssign->getParentOp() != op->getParentOp())
+      return {};
+    assignOp = userAssign;
+  }
+  if (!assignOp)
+    return {};
+
+  // Make sure that the assigned value does not depend on the signal, through
+  // combinational ops and other continuously assigned signals. Give up on
+  // large fan-in cones.
+  SmallVector<Value> worklist{assignOp.getValue()};
+  DenseSet<Value> visited;
+  while (!worklist.empty()) {
+    auto value = worklist.pop_back_val();
+    if (!visited.insert(value).second)
+      continue;
+    if (visited.size() > 10000)
+      return {};
+    auto *defOp = value.getDefiningOp();
+    if (!defOp)
+      continue;
+    if (auto probeOp = dyn_cast<llhd::ProbeOp>(defOp)) {
+      auto signalOp = probeOp.getSignal().getDefiningOp<llhd::SignalOp>();
+      if (signalOp == op)
+        return {};
+      if (signalOp)
+        if (auto otherValue = getContinuousAssignValue(signalOp))
+          worklist.push_back(otherValue);
+      continue;
+    }
+    if (isa<CallOp, seq::ToClockOp, seq::FromClockOp>(defOp) ||
+        isa<comb::CombDialect, hw::HWDialect>(defOp->getDialect())) {
+      worklist.append(defOp->operand_begin(), defOp->operand_end());
+      continue;
+    }
+    // Only use values computed from states, which hold their initial values
+    // in the initial phase. Coroutines have not run yet, so their results are
+    // not meaningful, and procedures may assign the signal later on.
+    if (!isa<StateOp>(defOp))
+      return {};
+  }
+  continuousAssignValues[op] = assignOp.getValue();
+  return assignOp.getValue();
+}
+
 /// Lower an LLHD signal to an allocated state, and store its initial value
 /// into the state in the initial phase.
 LogicalResult OpLowering::lower(llhd::SignalOp op) {
   if (phase != Phase::Initial)
     return op.emitOpError("must be lowered in initial phase");
+  Value source = module.getContinuousAssignValue(op);
+  if (!source)
+    source = op.getInit();
   Value init;
-  if (op.getInit())
-    init = lowerValue(op.getInit(), Phase::Initial);
+  if (source)
+    init = lowerValue(source, Phase::Initial);
   if (initial)
     return success();
-  if (op.getInit() && !init)
+  if (source && !init)
     return failure();
 
   auto &storage = module.getSignalStorage(op);
@@ -2766,7 +2846,8 @@ Value OpLowering::lowerValue(MemoryReadPortOp op, OpResult result,
     assert(!module.loweredOps.contains({memOp, Phase::New}) &&
            "need old memory value but new value already written");
   } else {
-    assert(phase == Phase::New);
+    // In the initial phase, the memory holds its initial contents.
+    assert(phase == Phase::New || phase == Phase::Initial);
   }
 
   auto state = module.getAllocatedState(memOp->getResult(0));

@@ -1069,6 +1069,11 @@ hw.module @SignalCoroutineInstance(in %en: i1) {
 hw.module @SignalTaps(in %v: i8) {
   // CHECK-DAG: [[S:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i8>
   // CHECK-DAG: [[TAP:%.+]] = arc.alloc_state %arg0 tap {names = ["s"]} : (!arc.storage) -> !arc.state<i8>
+  // The signal starts out with its continuously assigned value.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[INIT:%.+]] = arc.state_read %in_v : <i8>
+  // CHECK-NEXT:   arc.state_write [[S]] = [[INIT]] : <i8>
+  // CHECK-NEXT: }
   // CHECK: [[V:%.+]] = arc.state_read %in_v : <i8>
   // CHECK: arc.state_write [[S]] = [[V]] : <i8>
   // CHECK: [[P:%.+]] = arc.state_read [[S]] : <i8>
@@ -1183,6 +1188,12 @@ hw.module @StringSignals(in %en: i1) {
 hw.module @CoroutineResultDrive(in %in: i42) {
   // CHECK: [[SIG:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i42>
   // CHECK: [[RES:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i42>
+  // The coroutine has not run in the initial phase, so the signal is not
+  // initialized from its result.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[ZERO:%.+]] = hw.constant 0 : i42
+  // CHECK-NEXT:   arc.state_write [[SIG]] = [[ZERO]] : <i42>
+  // CHECK-NEXT: }
   // CHECK: arc.coroutine.call @DummyCoroutine
   // CHECK: arc.state_write [[RES]] = %results#0 : <i42>
   // CHECK: }
