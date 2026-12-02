@@ -18,7 +18,8 @@ using namespace llhd;
 
 /// Check if an op is one of the supported projection types.
 bool llhd::isProjection(const Operation *op) {
-  return isa_and_nonnull<SigArrayGetOp, SigExtractOp, SigStructExtractOp>(op);
+  return isa_and_nonnull<SigArrayGetOp, SigArraySliceOp, SigExtractOp,
+                         SigStructExtractOp>(op);
 }
 
 /// Calculate a projection's range.
@@ -37,6 +38,16 @@ std::optional<ProjectionRange> llhd::getProjectionRange(Operation *op) {
         } else {
           width = hw::getBitWidth(getStoredType(op.getResult()));
           offset = index.getZExtValue() * width;
+        }
+      })
+      .Case<SigArraySliceOp>([&](auto op) {
+        if (!matchPattern(op.getLowIndex(), m_ConstantInt(&index))) {
+          dynIndex = op.getLowIndex();
+        } else {
+          auto arrayType = cast<hw::ArrayType>(getStoredType(op.getResult()));
+          width = hw::getBitWidth(arrayType);
+          offset = index.getZExtValue() *
+                   hw::getBitWidth(arrayType.getElementType());
         }
       })
       .Case<SigExtractOp>([&](auto op) {

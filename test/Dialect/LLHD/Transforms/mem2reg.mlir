@@ -667,6 +667,44 @@ hw.module @BasicProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %i: i2) 
   }
 }
 
+// Probes and drives of array slices with constant and dynamic indices.
+// CHECK-LABEL: @ArraySliceProjection
+hw.module @ArraySliceProjection(in %u: !hw.array<4xi8>, in %v: !hw.array<2xi8>, in %i: i2) {
+  %c1_i2 = hw.constant 1 : i2
+  %a = llhd.sig %u : <!hw.array<4xi8>>
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NOT: llhd.sig.array_slice
+    // CHECK-NEXT: [[U:%.+]] = hw.bitcast %u : (!hw.array<4xi8>) -> i32
+    // CHECK-NEXT: [[V:%.+]] = hw.bitcast %v : (!hw.array<2xi8>) -> i16
+    // CHECK-NEXT: [[HI:%.+]] = comb.extract [[U]] from 24 : (i32) -> i8
+    // CHECK-NEXT: [[LO:%.+]] = comb.extract [[U]] from 0 : (i32) -> i8
+    // CHECK-NEXT: [[TMP:%.+]] = comb.concat [[HI]], [[V]], [[LO]]
+    // CHECK-NEXT: [[A1:%.+]] = hw.bitcast [[TMP]] : (i32) -> !hw.array<4xi8>
+    llhd.assign %a, %u : !hw.array<4xi8>
+    %0 = llhd.sig.array_slice %a at %c1_i2 : <!hw.array<4xi8>> -> <!hw.array<2xi8>>
+    llhd.assign %0, %v : !hw.array<2xi8>
+    // CHECK-NEXT: call @use_array_i8([[A1]])
+    %1 = llhd.prb %a : !hw.array<4xi8>
+    func.call @use_array_i8(%1) : (!hw.array<4xi8>) -> ()
+    // CHECK-NEXT: [[S:%.+]] = hw.array_slice [[A1]][%i]
+    // CHECK-NEXT: call @use_array2_i8([[S]])
+    %2 = llhd.sig.array_slice %a at %i : <!hw.array<4xi8>> -> <!hw.array<2xi8>>
+    %3 = llhd.prb %2 : !hw.array<2xi8>
+    func.call @use_array2_i8(%3) : (!hw.array<2xi8>) -> ()
+    // CHECK-NEXT: [[A1BITS:%.+]] = hw.bitcast [[A1]] : (!hw.array<4xi8>) -> i32
+    // CHECK-NEXT: [[VBITS:%.+]] = hw.bitcast %v : (!hw.array<2xi8>) -> i16
+    // CHECK: [[IDX:%.+]] = comb.concat {{%.+}}, %i : i4, i2
+    // CHECK: [[OFF:%.+]] = comb.mul [[IDX]], {{%.+}} : i6
+    // CHECK: [[A2BITS:%.+]] = comb.or
+    // CHECK-NEXT: [[A2:%.+]] = hw.bitcast [[A2BITS]] : (i32) -> !hw.array<4xi8>
+    // CHECK-NEXT: llhd.assign %a, [[A2]]
+    // CHECK-NEXT: llhd.halt
+    llhd.assign %2, %v : !hw.array<2xi8>
+    llhd.halt
+  }
+}
+
 // Conditional drives of signal projections.
 // CHECK-LABEL: @ConditionalProjectionDrive
 hw.module @ConditionalProjectionDrive(in %u: !hw.array<4xi42>, in %v: i42, in %w: i42, in %i: i2, in %q: i1, in %r: i1, in %s: i1) {
@@ -1153,6 +1191,7 @@ func.func private @use_i42(%arg0: i42)
 func.func private @use_ref_i42(%arg0: !llhd.ref<i42>)
 func.func private @use_array_i42(%arg0: !hw.array<4xi42>)
 func.func private @use_array_i8(%arg0: !hw.array<4xi8>)
+func.func private @use_array2_i8(%arg0: !hw.array<2xi8>)
 func.func private @use_union(%arg0: !hw.union<a: i8, b: i8>)
 
 // Regression test that verifies probe is inserted post use.

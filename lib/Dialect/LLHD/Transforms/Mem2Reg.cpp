@@ -660,6 +660,11 @@ static Value unpackProjections(OpBuilder &builder, Value value,
                   return builder.createOrFold<hw::ArrayGetOp>(
                       op.getLoc(), value, op.getIndex());
                 })
+                .Case<SigArraySliceOp>([&](auto op) {
+                  return builder.createOrFold<hw::ArraySliceOp>(
+                      op.getLoc(), getStoredType(op.getResult()), value,
+                      op.getLowIndex());
+                })
                 .Case<SigStructExtractOp>([&](auto op) {
                   // SigStructExtractOp is used for both struct and union
                   // member access; use the appropriate HW extract op.
@@ -677,6 +682,44 @@ static Value unpackProjections(OpBuilder &builder, Value value,
                 });
   }
   return value;
+}
+
+/// Replace the elements of `array` starting at `lowIndex` with the elements of
+/// the array `slice`. There is no operation to inject a slice into an array,
+/// so this operates on the bits of the arrays instead. Element 0 is located at
+/// the least significant bits of an array.
+static Value injectArraySlice(OpBuilder &builder, Location loc, Value array,
+                              Value lowIndex, Value slice) {
+  auto arrayType = cast<hw::ArrayType>(array.getType());
+  auto arrayWidth = hw::getBitWidth(arrayType);
+  auto sliceWidth = hw::getBitWidth(slice.getType());
+  auto elementWidth = hw::getBitWidth(arrayType.getElementType());
+
+  Value bits = builder.createOrFold<hw::BitcastOp>(
+      loc, builder.getIntegerType(arrayWidth), array);
+  Value sliceBits = builder.createOrFold<hw::BitcastOp>(
+      loc, builder.getIntegerType(sliceWidth), slice);
+
+  APInt index;
+  if (matchPattern(lowIndex, m_ConstantInt(&index))) {
+    // Slices that are out of bounds leave the array unchanged.
+    auto offset = index.getZExtValue() * elementWidth;
+    if (offset + sliceWidth > arrayWidth)
+      return array;
+    bits = comb::createInject(builder, loc, bits, offset, sliceBits);
+  } else {
+    // Compute the bit offset of the slice. Make the offset wide enough to hold
+    // any index multiplied by the element width, such that out-of-bounds
+    // indices do not wrap around into the array.
+    auto indexWidth = lowIndex.getType().getIntOrFloatBitWidth();
+    auto offsetWidth = indexWidth + llvm::Log2_64_Ceil(elementWidth + 1);
+    Value offset = comb::createZExt(builder, loc, lowIndex, offsetWidth);
+    auto scale =
+        hw::ConstantOp::create(builder, loc, APInt(offsetWidth, elementWidth));
+    offset = comb::MulOp::create(builder, loc, offset, scale);
+    bits = comb::createDynamicInject(builder, loc, bits, offset, sliceBits);
+  }
+  return builder.createOrFold<hw::BitcastOp>(loc, arrayType, bits);
 }
 
 /// Undo a stack of projections by taking the value of the projected field and
@@ -698,6 +741,10 @@ static Value packProjections(OpBuilder &builder, Value value,
                 .Case<SigArrayGetOp>([&](auto op) {
                   return builder.createOrFold<hw::ArrayInjectOp>(
                       op.getLoc(), projection.into, op.getIndex(), value);
+                })
+                .Case<SigArraySliceOp>([&](auto op) {
+                  return injectArraySlice(builder, op.getLoc(), projection.into,
+                                          op.getLowIndex(), value);
                 })
                 .Case<SigStructExtractOp>([&](auto op) {
                   // For unions, creating a new value from a single field
@@ -838,7 +885,8 @@ PromotionTree::Node *PromotionTree::buildFrom(Operation *signal,
         // Promote to slot if it's directly driven.
         curNode->isSlot |= inRegion;
         accesses.push_back(user);
-      } else if (isa<SigExtractOp, SigArrayGetOp, SigStructExtractOp>(user)) {
+      } else if (isa<SigExtractOp, SigArrayGetOp, SigArraySliceOp,
+                     SigStructExtractOp>(user)) {
         auto range = getProjectionRange(user);
         // We can't reason about this projection: bail out.
         if (!range)
@@ -1350,12 +1398,12 @@ void Promoter::populateSlotOps() {
                            return resolveSlot(op.getDriven());
                          return Value();
                        })
-                       .Case<SigExtractOp, SigArrayGetOp, SigStructExtractOp>(
-                           [&](Operation *op) -> Value {
-                             if (llvm::is_contained(slots, op->getResult(0)))
-                               return op->getResult(0);
-                             return Value();
-                           })
+                       .Case<SigExtractOp, SigArrayGetOp, SigArraySliceOp,
+                             SigStructExtractOp>([&](Operation *op) -> Value {
+                         if (llvm::is_contained(slots, op->getResult(0)))
+                           return op->getResult(0);
+                         return Value();
+                       })
                        .Case([&](SignalOp op) { return op.getResult(); })
                        .Default([&](Operation *) { return Value(); });
       if (slot)
@@ -1433,7 +1481,8 @@ void Promoter::constructLattice() {
       }
 
       // Handle local slots.
-      if (isa<SignalOp, SigExtractOp, SigArrayGetOp, SigStructExtractOp>(op)) {
+      if (isa<SignalOp, SigExtractOp, SigArrayGetOp, SigArraySliceOp,
+              SigStructExtractOp>(op)) {
         if (op->getResult(0) != currentSlot)
           continue;
         Def *def = nullptr;
