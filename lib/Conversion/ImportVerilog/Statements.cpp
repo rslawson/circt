@@ -1890,8 +1890,13 @@ struct StmtVisitor {
       return true;
     }
 
-    // String Tasks
-    if (args.size() >= 1 && args[0]->type->isString()) {
+    // String Tasks. Other system calls may take a string as their first
+    // argument as well, such as `$sscanf`, or `$fgets` which writes to it, so
+    // only handle the string methods here.
+    if (args.size() >= 1 && args[0]->type->isString() &&
+        (nameId == ksn::Putc || nameId == ksn::IToA || nameId == ksn::HexToA ||
+         nameId == ksn::OctToA || nameId == ksn::BinToA ||
+         nameId == ksn::RealToA)) {
       auto str = context.convertLvalueExpression(*args[0]);
 
       if (nameId == ksn::Putc) {
