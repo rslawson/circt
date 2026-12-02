@@ -1023,3 +1023,33 @@ hw.module @LocalSignal(in %v: i8) {
   }
   hw.output
 }
+
+//===----------------------------------------------------------------------===//
+// Taps of values local to processes and coroutines cannot be observed from the
+// top level of the model and are removed.
+
+// CHECK-LABEL: arc.coroutine.define private @TapsInCoroutine
+// CHECK-NOT:     arc.tap
+// CHECK:         arc.coroutine.return
+llhd.coroutine private @TapsInCoroutine(%a: i8) {
+  arc.tap %a {names = ["a"]} : i8
+  llhd.return
+}
+
+// CHECK-LABEL: arc.coroutine.define @TapsInProcess.llhd.process
+// CHECK-SAME:    () -> (i0, i64)
+// CHECK-NOT:     arc.tap
+// CHECK:         arc.coroutine.halt
+// CHECK-LABEL: hw.module @TapsInProcess
+hw.module @TapsInProcess(in %a: !hw.array<2xi8>) {
+  // CHECK-NEXT: arc.tap %a {names = ["a"]}
+  // CHECK: arc.coroutine.instance @TapsInProcess.llhd.process() sensitive []
+  arc.tap %a {names = ["a"]} : !hw.array<2xi8>
+  %t = llhd.constant_time <1ns, 0d>
+  llhd.process {
+    arc.tap %a {names = ["m"]} : !hw.array<2xi8>
+    llhd.wait delay %t, ^bb1
+  ^bb1:
+    llhd.halt
+  }
+}

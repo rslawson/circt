@@ -1078,6 +1078,13 @@ LogicalResult ProcessLowering::run() {
   // arguments below, which would leave their branches with missing operands.
   IRRewriter rewriter(op->getContext());
   (void)eraseUnreachableBlocks(rewriter, op->getRegions());
+
+  // Remove taps of values computed in the process or coroutine. Taps are only
+  // traced at the top level of a model, and values local to coroutines cannot
+  // be observed from there. Leaving them in place would capture values only
+  // for the taps, and breaks later lowerings, for example of taps of arrays.
+  op->walk([](TapOp tapOp) { tapOp.erase(); });
+
   forwardStaticArguments();
   duplicateStaticArgumentBlocks();
   forwardStaticArguments();
