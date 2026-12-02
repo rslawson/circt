@@ -2616,6 +2616,190 @@ struct SVFReadOpLowering : public OpConversionPattern<sim::SVFReadOp> {
   }
 };
 
+/// Allocate a stack slot of the given type for a value returned by the runtime
+/// library through a pointer.
+static Value allocResultSlot(OpBuilder &builder, Location loc, Type type) {
+  auto one = LLVM::ConstantOp::create(builder, loc, builder.getI32Type(),
+                                      builder.getI32IntegerAttr(1));
+  return LLVM::AllocaOp::create(
+      builder, loc, LLVM::LLVMPointerType::get(builder.getContext()), type,
+      one);
+}
+
+// Lowers `sim.sv.fgets` to a call of the runtime library, which returns the
+// number of characters read through a pointer.
+struct SVFGetsOpLowering : public OpConversionPattern<sim::SVFGetsOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SVFGetsOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto func =
+        LLVM::lookupOrCreateFn(rewriter, op->getParentOfType<ModuleOp>(),
+                               runtime::APICallbacks::symNameFgets,
+                               {i32Type, ptrType, ptrType}, ptrType);
+    if (failed(func))
+      return failure();
+    auto countSlot = allocResultSlot(rewriter, loc, i32Type);
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getFd(), adaptor.getStr(), countSlot});
+    Value count = LLVM::LoadOp::create(rewriter, loc, i32Type, countSlot);
+    rewriter.replaceOp(op, {count, call.getResult()});
+    return success();
+  }
+};
+
+// Lowers `sim.scan.literal` to a call of the runtime library. The scanner is
+// updated in place.
+struct ScanLiteralOpLowering : public OpConversionPattern<sim::ScanLiteralOp> {
+  ScanLiteralOpLowering(const TypeConverter &typeConverter,
+                        MLIRContext *context, StringCache &stringCache)
+      : OpConversionPattern(typeConverter, context), stringCache(stringCache) {}
+
+  LogicalResult
+  matchAndRewrite(sim::ScanLiteralOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, op->getParentOfType<ModuleOp>(),
+        runtime::APICallbacks::symNameScanLiteral, {ptrType, ptrType},
+        LLVM::LLVMVoidType::get(rewriter.getContext()));
+    if (failed(func))
+      return failure();
+    Value literal = stringCache.getOrCreate(rewriter, op.getLiteral());
+    LLVM::CallOp::create(rewriter, op.getLoc(), *func,
+                         ValueRange{adaptor.getCursor(), literal});
+    rewriter.replaceOp(op, adaptor.getCursor());
+    return success();
+  }
+
+  StringCache &stringCache;
+};
+
+// Lowers `sim.scan.int` to a call of the runtime library, which stores the
+// value in 64 bit words on the stack.
+struct ScanIntOpLowering : public OpConversionPattern<sim::ScanIntOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::ScanIntOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto i8Type = rewriter.getI8Type();
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, op->getParentOfType<ModuleOp>(),
+        runtime::APICallbacks::symNameScanInt,
+        {ptrType, i32Type, i32Type, ptrType, i32Type}, i8Type);
+    if (failed(func))
+      return failure();
+
+    auto valueType = cast<IntegerType>(op.getValue().getType());
+    unsigned numBits = valueType.getWidth();
+    auto numWords = std::max<int64_t>(llvm::divideCeil(numBits, 64), 1);
+    auto wordsType = rewriter.getIntegerType(numWords * 64);
+    auto slot = allocResultSlot(rewriter, loc, wordsType);
+    LLVM::StoreOp::create(
+        rewriter, loc,
+        LLVM::ConstantOp::create(rewriter, loc, wordsType,
+                                 rewriter.getIntegerAttr(wordsType, 0)),
+        slot);
+    auto constI32 = [&](int64_t value) {
+      return LLVM::ConstantOp::create(rewriter, loc, i32Type,
+                                      rewriter.getI32IntegerAttr(value));
+    };
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getCursor(), constI32(op.getBase()),
+                   constI32(op.getMaxWidth().value_or(0)), slot,
+                   constI32(numBits)});
+    Value value = LLVM::LoadOp::create(rewriter, loc, wordsType, slot);
+    if (numBits != wordsType.getWidth())
+      value = LLVM::TruncOp::create(rewriter, loc, valueType, value);
+    Value matched = LLVM::ICmpOp::create(
+        rewriter, loc, LLVM::ICmpPredicate::ne, call.getResult(),
+        LLVM::ConstantOp::create(rewriter, loc, i8Type,
+                                 rewriter.getI8IntegerAttr(0)));
+    rewriter.replaceOp(op, {adaptor.getCursor(), value, matched});
+    return success();
+  }
+};
+
+// Lowers `sim.scan.str` to a call of the runtime library.
+struct ScanStrOpLowering : public OpConversionPattern<sim::ScanStrOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::ScanStrOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i32Type = rewriter.getI32Type();
+    auto i8Type = rewriter.getI8Type();
+    auto func =
+        LLVM::lookupOrCreateFn(rewriter, op->getParentOfType<ModuleOp>(),
+                               runtime::APICallbacks::symNameScanStr,
+                               {ptrType, i32Type, ptrType}, ptrType);
+    if (failed(func))
+      return failure();
+    auto matchedSlot = allocResultSlot(rewriter, loc, i8Type);
+    auto maxWidth = LLVM::ConstantOp::create(
+        rewriter, loc, i32Type,
+        rewriter.getI32IntegerAttr(op.getMaxWidth().value_or(0)));
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func,
+        ValueRange{adaptor.getCursor(), maxWidth, matchedSlot});
+    Value matched = LLVM::LoadOp::create(rewriter, loc, i8Type, matchedSlot);
+    matched =
+        LLVM::TruncOp::create(rewriter, loc, rewriter.getI1Type(), matched);
+    rewriter.replaceOp(op, {adaptor.getCursor(), call.getResult(), matched});
+    return success();
+  }
+};
+
+// Lowers `sim.scan.char` to a call of the runtime library.
+struct ScanCharOpLowering : public OpConversionPattern<sim::ScanCharOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::ScanCharOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto loc = op.getLoc();
+    auto ptrType = LLVM::LLVMPointerType::get(rewriter.getContext());
+    auto i8Type = rewriter.getI8Type();
+    auto func = LLVM::lookupOrCreateFn(
+        rewriter, op->getParentOfType<ModuleOp>(),
+        runtime::APICallbacks::symNameScanChar, {ptrType, ptrType}, i8Type);
+    if (failed(func))
+      return failure();
+    auto valueSlot = allocResultSlot(rewriter, loc, i8Type);
+    LLVM::StoreOp::create(
+        rewriter, loc,
+        LLVM::ConstantOp::create(rewriter, loc, i8Type,
+                                 rewriter.getI8IntegerAttr(0)),
+        valueSlot);
+    auto call = LLVM::CallOp::create(
+        rewriter, loc, *func, ValueRange{adaptor.getCursor(), valueSlot});
+    Value value = LLVM::LoadOp::create(rewriter, loc, i8Type, valueSlot);
+    auto valueType = cast<IntegerType>(op.getValue().getType());
+    if (valueType.getWidth() > 8)
+      value = LLVM::ZExtOp::create(rewriter, loc, valueType, value);
+    else if (valueType.getWidth() < 8)
+      value = LLVM::TruncOp::create(rewriter, loc, valueType, value);
+    Value matched = LLVM::ICmpOp::create(
+        rewriter, loc, LLVM::ICmpPredicate::ne, call.getResult(),
+        LLVM::ConstantOp::create(rewriter, loc, i8Type,
+                                 rewriter.getI8IntegerAttr(0)));
+    rewriter.replaceOp(op, {adaptor.getCursor(), value, matched});
+    return success();
+  }
+};
+
 // Lowers `arc.dump_vars` to a call of the runtime library.
 struct DumpVarsOpLowering : public OpConversionPattern<arc::DumpVarsOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -3428,6 +3612,11 @@ void LowerArcToLLVMPass::runOnOperation() {
   converter.addConversion([&](sim::DynamicStringType type) {
     return LLVM::LLVMPointerType::get(type.getContext());
   });
+  // Scans are represented as a pointer to a scanner managed by the runtime
+  // library.
+  converter.addConversion([&](sim::ScanCursorType type) {
+    return LLVM::LLVMPointerType::get(type.getContext());
+  });
   // Associative arrays are represented as a pointer to a handle managed by the
   // runtime library. A null pointer represents the empty array.
   converter.addConversion([&](sim::AssocArrayType type) {
@@ -3517,6 +3706,10 @@ void LowerArcToLLVMPass::runOnOperation() {
     DumpVarsOpLowering,
     SVFOpenOpLowering,
     SVFReadOpLowering,
+    SVFGetsOpLowering,
+    ScanIntOpLowering,
+    ScanStrOpLowering,
+    ScanCharOpLowering,
     SystemOpLowering,
     SVReadMemOpLowering,
     SVWriteMemOpLowering,
@@ -3603,6 +3796,15 @@ void LowerArcToLLVMPass::runOnOperation() {
       converter, &getContext(), runtime::APICallbacks::symNameStringGet);
   patterns.add<RuntimeCallLowering<sim::SVFCloseOp>>(
       converter, &getContext(), runtime::APICallbacks::symNameFclose);
+  patterns.add<RuntimeCallLowering<sim::SVFEofOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameFeof);
+  patterns.add<RuntimeCallLowering<sim::ScanBeginStringOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameScanBeginString);
+  patterns.add<RuntimeCallLowering<sim::ScanBeginFileOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameScanBeginFile);
+  patterns.add<RuntimeCallLowering<sim::ScanEndOp>>(
+      converter, &getContext(), runtime::APICallbacks::symNameScanEnd);
+  patterns.add<ScanLiteralOpLowering>(converter, &getContext(), stringCache);
   patterns.add<RuntimeCallLowering<sim::SVChannelToOutputStreamOp>>(
       converter, &getContext(), runtime::APICallbacks::symNameGetFileStream);
   patterns.add<RuntimeCallLowering<sim::FlushOp>>(

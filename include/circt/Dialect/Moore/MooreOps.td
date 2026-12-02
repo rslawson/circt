@@ -3466,6 +3466,34 @@ def FReadBIOp : Builtin<"fread", [AllTypesMatch<["value", "result"]>]> {
   let assemblyFormat = "$fd `,` $value attr-dict `:` type($value)";
 }
 
+def FGetsBIOp : Builtin<"fgets"> {
+  let summary = "Read a line from a file into a string";
+  let description = [{
+    Reads characters from a file into a string, up to and including the next
+    newline character or the end of the file. Returns the number of characters
+    read and the resulting string. If no character could be read, the result
+    is `str`. This corresponds to the `$fgets` system function.
+
+    See IEEE 1800-2017 § 21.3.4.2 "Reading a line at a time".
+  }];
+  let arguments = (ins TwoValuedI32:$fd, StringType:$str);
+  let results = (outs TwoValuedI32:$count, StringType:$result);
+  let assemblyFormat = "$fd `,` $str attr-dict";
+}
+
+def FEofBIOp : Builtin<"feof"> {
+  let summary = "Check whether the end of a file has been reached";
+  let description = [{
+    Returns a nonzero value if the end of the file has been reached, and zero
+    otherwise. This corresponds to the `$feof` system function.
+
+    See IEEE 1800-2017 § 21.3.6 "Detecting EOF".
+  }];
+  let arguments = (ins TwoValuedI32:$fd);
+  let results = (outs TwoValuedI32:$result);
+  let assemblyFormat = "$fd attr-dict";
+}
+
 def MooreMemBaseBin : I32EnumAttrCase<"Binary", 0, "bin">;
 def MooreMemBaseHex : I32EnumAttrCase<"Hex", 1, "hex">;
 def MooreMemBaseAttr : I32EnumAttr<"MemBase",

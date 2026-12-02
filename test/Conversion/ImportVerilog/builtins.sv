@@ -1090,6 +1090,7 @@ endfunction
 function void FileIOBuiltins(int fd_int, integer fd_integer);
   int fd;
   logic [11:0] data;
+  string line;
 
   // CHECK: [[FNAME:%.+]] = moore.constant_string "file.txt" : i64
   // CHECK-NEXT: [[FNAME_S:%.+]] = moore.int_to_string [[FNAME]] : i64
@@ -1188,6 +1189,21 @@ function void FileIOBuiltins(int fd_int, integer fd_integer);
   // CHECK-NEXT: moore.blocking_assign [[DATA]], [[NEW]] : l12
   // CHECK: moore.blocking_assign {{%.+}}, [[COUNT]] : i32
   fd = $fread(data, fd);
+
+  // CHECK: [[FDVAL:%.+]] = moore.read {{%.+}} : ref<i32>
+  // CHECK-NEXT: [[OLD:%.+]] = moore.read [[LINE:%.+]] : ref<string>
+  // CHECK-NEXT: [[COUNT:%.+]], [[NEW:%.+]] = moore.builtin.fgets [[FDVAL]], [[OLD]]
+  // CHECK-NEXT: moore.blocking_assign [[LINE]], [[NEW]] : string
+  // CHECK: moore.blocking_assign {{%.+}}, [[COUNT]] : i32
+  fd = $fgets(line, fd);
+  // A call as a statement does not treat the string as a string method's.
+  // CHECK: moore.builtin.fgets
+  void'($fgets(line, fd));
+
+  // CHECK: [[FDVAL:%.+]] = moore.read {{%.+}} : ref<i32>
+  // CHECK-NEXT: [[EOF:%.+]] = moore.builtin.feof [[FDVAL]]
+  // CHECK-NEXT: moore.blocking_assign {{%.+}}, [[EOF]] : i32
+  fd = $feof(fd);
 endfunction
 
 // IEEE 1800-2017 § 21.3.2 "File output system tasks"

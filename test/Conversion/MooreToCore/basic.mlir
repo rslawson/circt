@@ -2718,3 +2718,29 @@ moore.module @TypedInstanceWithAttrs(in %a : !moore.l1, out y : !moore.l1) {
   %y = moore.instance "u0" @TypedChild(in: %a: !moore.l1) -> (out: !moore.l1) {sv.attributes = [#sv.attribute<"keep_hierarchy">]}
   moore.output %y : !moore.l1
 }
+
+// CHECK-LABEL: func.func @FileInput
+func.func @FileInput(%fd: !moore.i32, %str: !moore.string) -> (!moore.i32, !moore.i32, !moore.i32) {
+  // CHECK: %{{.+}}, %{{.+}} = sim.sv.fgets %arg0, %arg1
+  %count, %line = moore.builtin.fgets %fd, %str
+  // CHECK: sim.sv.feof %arg0
+  %eof = moore.builtin.feof %fd
+  // CHECK: [[C0:%.+]] = sim.scan.begin_string %arg1
+  // CHECK: [[C1:%.+]], %{{.+}}, %{{.+}} = sim.scan.int [[C0]] base 16 width 4 : i12
+  // CHECK: [[C2:%.+]] = sim.scan.literal [[C1]] " "
+  // CHECK: [[C3:%.+]], %{{.+}}, %{{.+}} = sim.scan.str [[C2]]
+  // CHECK: [[C4:%.+]], %{{.+}}, %{{.+}} = sim.scan.char [[C3]] : i8
+  // CHECK: [[C5:%.+]], %{{.+}}, %{{.+}} = sim.scan.int [[C4]] base 10 : i1
+  // CHECK: sim.scan.end [[C5]]
+  %c0 = moore.scan.begin_sscanf %str
+  %c1, %v1, %m1 = moore.scan.int %c0 hex_lower width 4 : i12, !moore.i1
+  %c2 = moore.scan.literal %c1 " "
+  %c3, %v3, %m3 = moore.scan.str %c2 : !moore.string, !moore.i1
+  %c4, %v4, %m4 = moore.scan.char %c3 : i8, !moore.i1
+  %c5 = moore.scan.int %c4 decimal
+  %n = moore.scan.end %c5
+  // CHECK: sim.scan.begin_file %arg0
+  %f0 = moore.scan.begin_fscanf %fd
+  %f1 = moore.scan.end %f0
+  return %count, %eof, %n : !moore.i32, !moore.i32, !moore.i32
+}

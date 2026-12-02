@@ -109,6 +109,16 @@ struct APICallbacks {
   void *(*fnQueueFromArray)(const void *data, uint32_t count,
                             uint32_t elementSize);
   void *(*fnQueueTruncate)(const void *queue, uint32_t maxSize);
+  const char *(*fnFgets)(int32_t descriptor, const char *str, int32_t *count);
+  int32_t (*fnFeof)(int32_t descriptor);
+  void *(*fnScanBeginString)(const char *str);
+  void *(*fnScanBeginFile)(int32_t descriptor);
+  void (*fnScanLiteral)(void *scanner, const char *literal);
+  uint8_t (*fnScanInt)(void *scanner, int32_t base, int32_t maxWidth,
+                       uint64_t *value, uint32_t numBits);
+  const char *(*fnScanStr)(void *scanner, int32_t maxWidth, uint8_t *matched);
+  uint8_t (*fnScanChar)(void *scanner, uint8_t *value);
+  int32_t (*fnScanEnd)(void *scanner);
 
   static constexpr char symNameAllocInstance[] = "arcRuntimeIR_allocInstance";
   static constexpr char symNameDeleteInstance[] = "arcRuntimeIR_deleteInstance";
@@ -175,6 +185,16 @@ struct APICallbacks {
   static constexpr char symNameQueueConcat[] = "arcRuntimeIR_queueConcat";
   static constexpr char symNameQueueFromArray[] = "arcRuntimeIR_queueFromArray";
   static constexpr char symNameQueueTruncate[] = "arcRuntimeIR_queueTruncate";
+  static constexpr char symNameFgets[] = "arcRuntimeIR_fgets";
+  static constexpr char symNameFeof[] = "arcRuntimeIR_feof";
+  static constexpr char symNameScanBeginString[] =
+      "arcRuntimeIR_scanBeginString";
+  static constexpr char symNameScanBeginFile[] = "arcRuntimeIR_scanBeginFile";
+  static constexpr char symNameScanLiteral[] = "arcRuntimeIR_scanLiteral";
+  static constexpr char symNameScanInt[] = "arcRuntimeIR_scanInt";
+  static constexpr char symNameScanStr[] = "arcRuntimeIR_scanStr";
+  static constexpr char symNameScanChar[] = "arcRuntimeIR_scanChar";
+  static constexpr char symNameScanEnd[] = "arcRuntimeIR_scanEnd";
 };
 
 #ifdef ARC_RUNTIME_JITBIND_FNDECL

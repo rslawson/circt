@@ -4375,6 +4375,45 @@ Value Context::convertSystemCall(
     return op.getCount();
   }
 
+  if (nameId == ksn::FGets) {
+    // Slang already checks the arity of `$fgets`. The string is passed in,
+    // since it is left unchanged if no character could be read.
+    assert(numArgs == 2 && "`$fgets` takes 2 arguments");
+    auto fd = convertRvalueExpression(
+        *args[1], moore::IntType::getInt(builder.getContext(), 32));
+    if (!fd)
+      return {};
+    // Slang emits output arguments as a `<lvalue> = EmptyArgument` assignment;
+    // unpack it to recover the lvalue that receives the line.
+    const auto *strArg = args[0];
+    if (const auto *assign = strArg->as_if<slang::ast::AssignmentExpression>())
+      strArg = &assign->left();
+    auto lvalue = convertLvalueExpression(*strArg);
+    if (!lvalue)
+      return {};
+    auto stringType = moore::StringType::get(getContext());
+    if (cast<moore::RefType>(lvalue.getType()).getNestedType() != stringType)
+      return emitError(loc) << "unsupported `$fgets` into a non-string "
+                               "variable",
+             Value{};
+    auto oldValue = moore::ReadOp::create(builder, loc, lvalue);
+    auto op = moore::FGetsBIOp::create(
+        builder, loc, moore::IntType::getInt(builder.getContext(), 32),
+        stringType, fd, oldValue);
+    moore::BlockingAssignOp::create(builder, loc, lvalue, op.getResult());
+    return op.getCount();
+  }
+
+  if (nameId == ksn::FEof) {
+    assert(numArgs == 1 && "`$feof` takes 1 argument");
+    auto fd = convertRvalueExpression(
+        *args[0], moore::IntType::getInt(builder.getContext(), 32));
+    if (!fd)
+      return {};
+    return moore::FEofBIOp::create(
+        builder, loc, moore::IntType::getInt(builder.getContext(), 32), fd);
+  }
+
   //===--------------------------------------------------------------------===//
   // Command Line Input System Functions
   //===--------------------------------------------------------------------===//

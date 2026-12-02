@@ -1611,6 +1611,128 @@ def SVFReadOp : SimOp<"sv.fread",
   let assemblyFormat = "$fd `,` $value attr-dict `:` type($value)";
 }
 
+def SVFGetsOp : SimOp<"sv.fgets", [ProceduralOp]> {
+  let summary = "Read a line from a file into a string";
+  let description = [{
+    Implements the SystemVerilog `$fgets` system function. Reads characters
+    from the file up to and including the next newline character or the end of
+    the file, and returns the number of characters read and the resulting
+    string. If no character could be read, the result is `str`.
+    See IEEE 1800-2017 § 21.3.4.2 "Reading a line at a time".
+  }];
+
+  let arguments = (ins I32:$fd, DynamicStringType:$str);
+  let results = (outs I32:$count, DynamicStringType:$result);
+  let assemblyFormat = "$fd `,` $str attr-dict";
+}
+
+def SVFEofOp : SimOp<"sv.feof", [ProceduralOp]> {
+  let summary = "Check whether the end of a file has been reached";
+  let description = [{
+    Implements the SystemVerilog `$feof` system function. Returns a nonzero
+    value if the end of the file has been reached, and zero otherwise.
+    See IEEE 1800-2017 § 21.3.6 "Detecting EOF".
+  }];
+
+  let arguments = (ins I32:$fd);
+  let results = (outs I32:$result);
+  let assemblyFormat = "$fd attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// Formatted Input
+//===----------------------------------------------------------------------===//
+
+def ScanBeginStringOp : SimOp<"scan.begin_string", [ProceduralOp]> {
+  let summary = "Begin scanning formatted input from a string";
+  let description = [{
+    Starts a scan of the given string, as done by the `$sscanf` system
+    function. See IEEE 1800-2017 § 21.3.4.3 "Reading formatted data".
+  }];
+  let arguments = (ins DynamicStringType:$string);
+  let results = (outs ScanCursorType:$cursor);
+  let assemblyFormat = "$string attr-dict";
+}
+
+def ScanBeginFileOp : SimOp<"scan.begin_file", [ProceduralOp]> {
+  let summary = "Begin scanning formatted input from a file";
+  let description = [{
+    Starts a scan of the input of a file, as done by the `$fscanf` system
+    function. Characters are consumed from the file as the scan matches them.
+    See IEEE 1800-2017 § 21.3.4.3 "Reading formatted data".
+  }];
+  let arguments = (ins I32:$fd);
+  let results = (outs ScanCursorType:$cursor);
+  let assemblyFormat = "$fd attr-dict";
+}
+
+def ScanLiteralOp : SimOp<"scan.literal", [ProceduralOp]> {
+  let summary = "Match literal text of a scan format";
+  let description = [{
+    Matches literal text of the format. A whitespace character in the text
+    matches any amount of whitespace in the input, including none. Other
+    characters must match the input exactly, or the scan fails, after which no
+    further fields match.
+  }];
+  let arguments = (ins ScanCursorType:$cursor, StrAttr:$literal);
+  let results = (outs ScanCursorType:$remaining);
+  let assemblyFormat = "$cursor $literal attr-dict";
+}
+
+def ScanIntOp : SimOp<"scan.int", [ProceduralOp]> {
+  let summary = "Scan an integer in the given base";
+  let description = [{
+    Skips whitespace and reads an integer in base 2, 8, 10, or 16, consuming
+    at most `maxWidth` characters if given. `matched` indicates whether an
+    integer was read, in which case it is counted as a matched item.
+  }];
+  let arguments = (ins ScanCursorType:$cursor, I32Attr:$base,
+                       OptionalAttr<I32Attr>:$maxWidth);
+  let results = (outs ScanCursorType:$remaining, AnyInteger:$value,
+                      I1:$matched);
+  let assemblyFormat = [{
+    $cursor `base` $base (`width` $maxWidth^)? attr-dict `:` type($value)
+  }];
+}
+
+def ScanStrOp : SimOp<"scan.str", [ProceduralOp]> {
+  let summary = "Scan a whitespace-delimited string";
+  let description = [{
+    Skips whitespace and reads a sequence of non-whitespace characters,
+    consuming at most `maxWidth` characters if given. `matched` indicates
+    whether a string was read, in which case it is counted as a matched item.
+  }];
+  let arguments = (ins ScanCursorType:$cursor,
+                       OptionalAttr<I32Attr>:$maxWidth);
+  let results = (outs ScanCursorType:$remaining, DynamicStringType:$value,
+                      I1:$matched);
+  let assemblyFormat = "$cursor (`width` $maxWidth^)? attr-dict";
+}
+
+def ScanCharOp : SimOp<"scan.char", [ProceduralOp]> {
+  let summary = "Scan a single character";
+  let description = [{
+    Reads a single character without skipping whitespace. `matched` indicates
+    whether a character was read, in which case it is counted as a matched
+    item.
+  }];
+  let arguments = (ins ScanCursorType:$cursor);
+  let results = (outs ScanCursorType:$remaining, AnyInteger:$value,
+                      I1:$matched);
+  let assemblyFormat = "$cursor attr-dict `:` type($value)";
+}
+
+def ScanEndOp : SimOp<"scan.end", [ProceduralOp]> {
+  let summary = "Finish a scan and return the number of matched items";
+  let description = [{
+    Ends a scan and returns the number of matched items, or -1 if the end of
+    the input was reached before the first item could be matched.
+  }];
+  let arguments = (ins ScanCursorType:$cursor);
+  let results = (outs I32:$count);
+  let assemblyFormat = "$cursor attr-dict";
+}
+
 def SVChannelToOutputStreamOp : SimOp<"sv.channel_to_output_stream", [ProceduralOp]> {
   let summary = "Cast a SV file descriptor or multichannel descriptor to an output stream";
   let description = [{

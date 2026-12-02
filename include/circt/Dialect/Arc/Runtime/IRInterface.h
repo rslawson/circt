@@ -206,6 +206,47 @@ ARC_IR_EXPORT int32_t arcRuntimeIR_system(const char *command);
 ARC_IR_EXPORT int32_t arcRuntimeIR_fread(int32_t descriptor, uint64_t *value,
                                          uint32_t numBits);
 
+/// Read a line from a file, following the `$fgets` system function. Reads up to
+/// and including the next newline character. Stores the number of characters
+/// read in `count` and returns the line, or `str` if nothing could be read.
+ARC_IR_EXPORT const char *arcRuntimeIR_fgets(int32_t descriptor,
+                                             const char *str, int32_t *count);
+
+/// Return nonzero if a read from a file has reached its end, following the
+/// `$feof` system function. Invalid descriptors are at their end.
+ARC_IR_EXPORT int32_t arcRuntimeIR_feof(int32_t descriptor);
+
+/// Begin a scan of formatted input from a string, as done by `$sscanf`. The
+/// returned scanner is passed to the `arcRuntimeIR_scan*` functions matching
+/// the fields of the format, and freed by `arcRuntimeIR_scanEnd`.
+ARC_IR_EXPORT void *arcRuntimeIR_scanBeginString(const char *str);
+
+/// Begin a scan of formatted input from a file, as done by `$fscanf`.
+ARC_IR_EXPORT void *arcRuntimeIR_scanBeginFile(int32_t descriptor);
+
+/// Match literal text of a format. Whitespace matches any amount of whitespace.
+ARC_IR_EXPORT void arcRuntimeIR_scanLiteral(void *scanner, const char *literal);
+
+/// Scan an integer in the given base into `value`, an integer of `numBits` bits
+/// stored as 64 bit words starting with the least significant one. A
+/// `maxWidth` of 0 does not limit the number of characters. Returns 1 if an
+/// integer was read, and 0 otherwise, in which case `value` is unmodified.
+ARC_IR_EXPORT uint8_t arcRuntimeIR_scanInt(void *scanner, int32_t base,
+                                           int32_t maxWidth, uint64_t *value,
+                                           uint32_t numBits);
+
+/// Scan a whitespace-delimited string. Sets `matched` to 1 if a string was
+/// read, and 0 otherwise.
+ARC_IR_EXPORT const char *arcRuntimeIR_scanStr(void *scanner, int32_t maxWidth,
+                                               uint8_t *matched);
+
+/// Scan a single character. Returns 1 if a character was read.
+ARC_IR_EXPORT uint8_t arcRuntimeIR_scanChar(void *scanner, uint8_t *value);
+
+/// End a scan and free the scanner. Returns the number of matched items, or -1
+/// if the input ended before the first item matched.
+ARC_IR_EXPORT int32_t arcRuntimeIR_scanEnd(void *scanner);
+
 /// Get the output stream for a file or multichannel descriptor. Writing to a
 /// closed or invalid descriptor discards the output. For multichannel
 /// descriptors with more than one channel, only the lowest channel is used.

@@ -3711,6 +3711,151 @@ struct FReadBIOpConversion : public OpConversionPattern<FReadBIOp> {
   }
 };
 
+struct FGetsBIOpConversion : public OpConversionPattern<FGetsBIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(FGetsBIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::SVFGetsOp>(op, adaptor.getFd(),
+                                                adaptor.getStr());
+    return success();
+  }
+};
+
+struct FEofBIOpConversion : public OpConversionPattern<FEofBIOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(FEofBIOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::SVFEofOp>(op, adaptor.getFd());
+    return success();
+  }
+};
+
+struct ScanBeginSScanFOpConversion
+    : public OpConversionPattern<ScanBeginSScanFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanBeginSScanFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::ScanBeginStringOp>(op,
+                                                        adaptor.getString());
+    return success();
+  }
+};
+
+struct ScanBeginFScanFOpConversion
+    : public OpConversionPattern<ScanBeginFScanFOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanBeginFScanFOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::ScanBeginFileOp>(op, adaptor.getChannel());
+    return success();
+  }
+};
+
+struct ScanLiteralOpConversion : public OpConversionPattern<ScanLiteralOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanLiteralOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::ScanLiteralOp>(op, adaptor.getInput(),
+                                                    adaptor.getLiteralAttr());
+    return success();
+  }
+};
+
+/// Replace a scan op with a sim scan op, whose value and matched results are
+/// dropped if the field is not assigned (the `%*` modifier).
+static void replaceScanOp(ConversionPatternRewriter &rewriter, Operation *op,
+                          Operation *newOp) {
+  if (op->getNumResults() == 1)
+    rewriter.replaceOp(op, newOp->getResult(0));
+  else
+    rewriter.replaceOp(op, newOp->getResults());
+}
+
+struct ScanIntOpConversion : public OpConversionPattern<ScanIntOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanIntOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    unsigned base = 10;
+    switch (op.getFormat()) {
+    case IntFormat::Decimal:
+      base = 10;
+      break;
+    case IntFormat::Binary:
+      base = 2;
+      break;
+    case IntFormat::Octal:
+      base = 8;
+      break;
+    case IntFormat::HexLower:
+    case IntFormat::HexUpper:
+      base = 16;
+      break;
+    }
+    Type valueType = op.getValue() ? op.getValue().getType()
+                                   : Type(rewriter.getIntegerType(1));
+    auto newOp = sim::ScanIntOp::create(
+        rewriter, op.getLoc(), sim::ScanCursorType::get(getContext()),
+        valueType, rewriter.getI1Type(), adaptor.getInput(),
+        rewriter.getI32IntegerAttr(base), op.getMaxWidthAttr());
+    replaceScanOp(rewriter, op, newOp);
+    return success();
+  }
+};
+
+struct ScanStrOpConversion : public OpConversionPattern<ScanStrOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanStrOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto newOp = sim::ScanStrOp::create(
+        rewriter, op.getLoc(), sim::ScanCursorType::get(getContext()),
+        sim::DynamicStringType::get(getContext()), rewriter.getI1Type(),
+        adaptor.getInput(), op.getMaxWidthAttr());
+    replaceScanOp(rewriter, op, newOp);
+    return success();
+  }
+};
+
+struct ScanCharOpConversion : public OpConversionPattern<ScanCharOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanCharOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Type valueType = op.getValue() ? op.getValue().getType()
+                                   : Type(rewriter.getIntegerType(8));
+    auto newOp = sim::ScanCharOp::create(
+        rewriter, op.getLoc(), sim::ScanCursorType::get(getContext()),
+        valueType, rewriter.getI1Type(), adaptor.getInput());
+    replaceScanOp(rewriter, op, newOp);
+    return success();
+  }
+};
+
+struct ScanEndOpConversion : public OpConversionPattern<ScanEndOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(ScanEndOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOpWithNewOp<sim::ScanEndOp>(op, adaptor.getCursor());
+    return success();
+  }
+};
+
 struct FCloseBIOpConversion : public OpConversionPattern<FCloseBIOp> {
   using OpConversionPattern::OpConversionPattern;
 
@@ -4091,6 +4236,10 @@ static void populateTypeConversion(TypeConverter &typeConverter) {
 
   typeConverter.addConversion([&](StringType type) {
     return sim::DynamicStringType::get(type.getContext());
+  });
+
+  typeConverter.addConversion([&](ScanStringType type) {
+    return sim::ScanCursorType::get(type.getContext());
   });
 
   typeConverter.addConversion([&](QueueType type) {
@@ -4519,6 +4668,15 @@ static void populateOpConversion(ConversionPatternSet &patterns,
     FOpenBIOpConversion,
     FCloseBIOpConversion,
     FReadBIOpConversion,
+    FGetsBIOpConversion,
+    FEofBIOpConversion,
+    ScanBeginSScanFOpConversion,
+    ScanBeginFScanFOpConversion,
+    ScanLiteralOpConversion,
+    ScanIntOpConversion,
+    ScanStrOpConversion,
+    ScanCharOpConversion,
+    ScanEndOpConversion,
     SystemBIOpConversion,
     WriteMemBIOpConversion,
     FFlushBIOpConversion,

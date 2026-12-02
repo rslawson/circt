@@ -734,6 +734,208 @@ int32_t arcRuntimeIR_fread(int32_t descriptor, uint64_t *value,
   return count;
 }
 
+const char *arcRuntimeIR_fgets(int32_t descriptor, const char *str,
+                               int32_t *count) {
+  *count = 0;
+  auto *file = getInputFile(descriptor);
+  if (!file)
+    return str;
+  std::string line;
+  int c;
+  while ((c = std::fgetc(file)) != EOF) {
+    line.push_back(char(c));
+    if (c == '\n')
+      break;
+  }
+  if (line.empty())
+    return str;
+  *count = line.size();
+  return internString(line);
+}
+
+int32_t arcRuntimeIR_feof(int32_t descriptor) {
+  auto *file = getInputFile(descriptor);
+  return !file || std::feof(file);
+}
+
+namespace {
+/// The state of a `$sscanf` or `$fscanf` scan. Reads characters from either a
+/// string or a file, and counts the matched items. Once a field fails to
+/// match, no further fields match.
+struct Scanner {
+  llvm::StringRef str;
+  size_t pos = 0;
+  std::FILE *file = nullptr;
+  bool failed = false;
+  /// Whether the end of the input was reached before the first item matched.
+  bool eofBeforeMatch = false;
+  int32_t count = 0;
+
+  int peek() {
+    if (file) {
+      int c = std::fgetc(file);
+      if (c != EOF)
+        std::ungetc(c, file);
+      return c;
+    }
+    return pos < str.size() ? (unsigned char)str[pos] : EOF;
+  }
+  void next() {
+    if (file)
+      std::fgetc(file);
+    else
+      ++pos;
+  }
+  void skipWhitespace() {
+    while (peek() != EOF && std::isspace(peek()))
+      next();
+  }
+  /// Prepare matching a field. Returns false if the scan has failed or the
+  /// input has ended.
+  bool beginField(bool skipSpace) {
+    if (failed)
+      return false;
+    if (skipSpace)
+      skipWhitespace();
+    if (peek() == EOF) {
+      failed = true;
+      if (count == 0)
+        eofBeforeMatch = true;
+      return false;
+    }
+    return true;
+  }
+  void matched() { ++count; }
+};
+} // namespace
+
+void *arcRuntimeIR_scanBeginString(const char *str) {
+  auto *scanner = new Scanner;
+  scanner->str = getString(str);
+  return scanner;
+}
+
+void *arcRuntimeIR_scanBeginFile(int32_t descriptor) {
+  auto *scanner = new Scanner;
+  scanner->file = getInputFile(descriptor);
+  if (!scanner->file)
+    scanner->failed = scanner->eofBeforeMatch = true;
+  return scanner;
+}
+
+void arcRuntimeIR_scanLiteral(void *handle, const char *literal) {
+  auto &scanner = *static_cast<Scanner *>(handle);
+  for (auto c : getString(literal)) {
+    if (scanner.failed)
+      return;
+    if (std::isspace((unsigned char)c)) {
+      scanner.skipWhitespace();
+      continue;
+    }
+    if (scanner.peek() == EOF) {
+      scanner.failed = true;
+      if (scanner.count == 0)
+        scanner.eofBeforeMatch = true;
+      return;
+    }
+    if (scanner.peek() != (unsigned char)c) {
+      scanner.failed = true;
+      return;
+    }
+    scanner.next();
+  }
+}
+
+uint8_t arcRuntimeIR_scanInt(void *handle, int32_t base, int32_t maxWidth,
+                             uint64_t *value, uint32_t numBits) {
+  auto &scanner = *static_cast<Scanner *>(handle);
+  if (!scanner.beginField(/*skipSpace=*/true))
+    return 0;
+  auto limit = maxWidth > 0 ? size_t(maxWidth) : SIZE_MAX;
+  size_t consumed = 0;
+  bool negative = false;
+  if (base == 10 && (scanner.peek() == '-' || scanner.peek() == '+')) {
+    negative = scanner.peek() == '-';
+    scanner.next();
+    ++consumed;
+  }
+  llvm::APInt result(std::max(numBits, 1u) + 8, 0);
+  llvm::APInt baseValue(result.getBitWidth(), base);
+  bool anyDigit = false;
+  while (consumed < limit) {
+    int c = scanner.peek();
+    if (c == EOF)
+      break;
+    unsigned digit;
+    if (c == '_' && anyDigit) {
+      scanner.next();
+      ++consumed;
+      continue;
+    }
+    if (std::isdigit(c))
+      digit = c - '0';
+    else if (std::isxdigit(c))
+      digit = std::tolower(c) - 'a' + 10;
+    else if (base != 10 &&
+             (c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?'))
+      digit = 0; // Unknown digits read as 0 in two-valued simulation.
+    else
+      break;
+    if (digit >= unsigned(base))
+      break;
+    result = result * baseValue + llvm::APInt(result.getBitWidth(), digit);
+    anyDigit = true;
+    scanner.next();
+    ++consumed;
+  }
+  if (!anyDigit) {
+    scanner.failed = true;
+    return 0;
+  }
+  if (negative)
+    result.negate();
+  result = result.trunc(std::max(numBits, 1u));
+  for (unsigned i = 0, e = llvm::divideCeil(numBits, 64); i < e; ++i)
+    value[i] = result.getRawData()[i];
+  scanner.matched();
+  return 1;
+}
+
+const char *arcRuntimeIR_scanStr(void *handle, int32_t maxWidth,
+                                 uint8_t *matched) {
+  auto &scanner = *static_cast<Scanner *>(handle);
+  *matched = 0;
+  if (!scanner.beginField(/*skipSpace=*/true))
+    return internString("");
+  auto limit = maxWidth > 0 ? size_t(maxWidth) : SIZE_MAX;
+  std::string result;
+  while (result.size() < limit && scanner.peek() != EOF &&
+         !std::isspace(scanner.peek())) {
+    result.push_back(char(scanner.peek()));
+    scanner.next();
+  }
+  *matched = 1;
+  scanner.matched();
+  return internString(result);
+}
+
+uint8_t arcRuntimeIR_scanChar(void *handle, uint8_t *value) {
+  auto &scanner = *static_cast<Scanner *>(handle);
+  if (!scanner.beginField(/*skipSpace=*/false))
+    return 0;
+  *value = scanner.peek();
+  scanner.next();
+  scanner.matched();
+  return 1;
+}
+
+int32_t arcRuntimeIR_scanEnd(void *handle) {
+  auto *scanner = static_cast<Scanner *>(handle);
+  int32_t count = scanner->eofBeforeMatch ? -1 : scanner->count;
+  delete scanner;
+  return count;
+}
+
 uint8_t *arcRuntimeIR_getFileStream(int32_t descriptor) {
   uint32_t desc = descriptor;
   llvm::raw_ostream *stream = &llvm::nulls();
@@ -836,7 +1038,16 @@ static const APICallbacks apiCallbacksGlobal{&arcRuntimeIR_allocInstance,
                                              &arcRuntimeIR_queueSlice,
                                              &arcRuntimeIR_queueConcat,
                                              &arcRuntimeIR_queueFromArray,
-                                             &arcRuntimeIR_queueTruncate};
+                                             &arcRuntimeIR_queueTruncate,
+                                             &arcRuntimeIR_fgets,
+                                             &arcRuntimeIR_feof,
+                                             &arcRuntimeIR_scanBeginString,
+                                             &arcRuntimeIR_scanBeginFile,
+                                             &arcRuntimeIR_scanLiteral,
+                                             &arcRuntimeIR_scanInt,
+                                             &arcRuntimeIR_scanStr,
+                                             &arcRuntimeIR_scanChar,
+                                             &arcRuntimeIR_scanEnd};
 
 const APICallbacks &getArcRuntimeAPICallbacks() { return apiCallbacksGlobal; }
 

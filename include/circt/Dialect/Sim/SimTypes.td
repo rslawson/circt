@@ -27,6 +27,19 @@ def FormatStringType : SimTypeDef<"FormatString"> {
   }];
 }
 
+def ScanCursorType : SimTypeDef<"ScanCursor"> {
+  let mnemonic = "scan_cursor";
+
+  let summary = "The state of a `$sscanf` or `$fscanf` scan";
+  let description = [{
+    A scan cursor represents the position in the input of a scan started by
+    `sim.scan.begin_string` or `sim.scan.begin_file`, together with the number
+    of items matched so far. It is threaded through the `sim.scan.*` operations
+    that match the fields of the format, and consumed by `sim.scan.end`. Each
+    cursor value must be used exactly once.
+  }];
+}
+
 def DynamicStringType : SimTypeDef<"DynamicString"> {
   let mnemonic = "dstring";
 
