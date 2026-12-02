@@ -78,6 +78,27 @@ func.func @ConstZExt() -> (!moore.i8, !moore.i8, !moore.l8, !moore.l8, !moore.l8
   return %ei0, %ei1, %el0, %el1, %el2, %el3 : !moore.i8, !moore.i8, !moore.l8, !moore.l8, !moore.l8, !moore.l8
 }
 
+// CHECK-LABEL: func.func @ConstConcat
+func.func @ConstConcat(%arg0: !moore.l2) -> (!moore.l8, !moore.i6, !moore.l8, !moore.l4) {
+  // CHECK-NEXT: [[A:%.+]] = moore.constant bZZZX0101 : l8
+  // CHECK-NEXT: [[B:%.+]] = moore.constant -19 : i6
+  // CHECK-NEXT: [[ZX:%.+]] = moore.constant bZX : l2
+  // CHECK-NEXT: [[C:%.+]] = moore.constant bZXZXZXZX : l8
+  // CHECK-NEXT: [[D:%.+]] = moore.concat %arg0, [[ZX]] : (!moore.l2, !moore.l2) -> l4
+  // CHECK-NEXT: return [[A]], [[B]], [[C]], [[D]]
+  %z = moore.constant bZ : l1
+  %x = moore.constant bX : l1
+  %0 = moore.constant b0101 : i4
+  %1 = moore.replicate %z : l1 -> l3
+  %2 = moore.concat %1, %x, %0 : (!moore.l3, !moore.l1, !moore.i4) -> l8
+  %3 = moore.constant b101 : i3
+  %4 = moore.replicate %3 : i3 -> i6
+  %5 = moore.concat %z, %x : (!moore.l1, !moore.l1) -> l2
+  %6 = moore.replicate %5 : l2 -> l8
+  %7 = moore.concat %arg0, %5 : (!moore.l2, !moore.l2) -> l4
+  return %2, %4, %6, %7 : !moore.l8, !moore.i6, !moore.l8, !moore.l4
+}
+
 // CHECK-LABEL: func.func @ConstSExt
 func.func @ConstSExt() -> (!moore.i8, !moore.i8, !moore.l8, !moore.l8, !moore.l8, !moore.l8) {
   // CHECK-NEXT: moore.constant 5 : i8

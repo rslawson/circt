@@ -1761,6 +1761,7 @@ def ConcatOp : MooreOp<"concat", [
   let assemblyFormat = [{
     $values attr-dict `:` `(` type($values) `)` `->` type($result)
   }];
+  let hasFolder = 1;
 }
 
 def ConcatRefOp : MooreOp<"concat_ref", [
@@ -1797,6 +1798,7 @@ def ReplicateOp : MooreOp<"replicate", [
   let assemblyFormat = [{
     $value attr-dict `:` type($value) `->` type($result)
   }];
+  let hasFolder = 1;
 }
 
 //===----------------------------------------------------------------------===//
