@@ -74,3 +74,17 @@ hw.module @already_lowered_call(in %clock : !seq.clock, in %in: i32, out o: i32)
   %0 = sim.func.dpi.call @already_lowered(%in) clock %clock : (i32) -> i32
   hw.output %0 : i32
 }
+
+// Inputs wider than 64 bits are passed through a pointer to their value.
+// CHECK-LABEL: func.func private @wide(i64, !llvm.ptr, !llvm.ptr)
+// CHECK-LABEL: func.func @wide_wrapper(%arg0: i64, %arg1: i512) -> i512 {
+// CHECK-NEXT:    [[ONE:%.+]] = llvm.mlir.constant(1 : i64) : i64
+// CHECK-NEXT:    [[IN:%.+]] = llvm.alloca [[ONE]] x i512 : (i64) -> !llvm.ptr
+// CHECK-NEXT:    llvm.store %arg1, [[IN]] : i512, !llvm.ptr
+// CHECK-NEXT:    [[ONE:%.+]] = llvm.mlir.constant(1 : i64) : i64
+// CHECK-NEXT:    [[OUT:%.+]] = llvm.alloca [[ONE]] x i512 : (i64) -> !llvm.ptr
+// CHECK-NEXT:    call @wide(%arg0, [[IN]], [[OUT]]) : (i64, !llvm.ptr, !llvm.ptr) -> ()
+// CHECK-NEXT:    [[RESULT:%.+]] = llvm.load [[OUT]] : !llvm.ptr -> i512
+// CHECK-NEXT:    return [[RESULT]] : i512
+// CHECK-NEXT:  }
+sim.func.dpi @wide(in %arg0: i64, in %arg1: i512, out arg2: i512)
