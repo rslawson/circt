@@ -42,14 +42,16 @@ public:
   void addUsers(Value value);
 
   /// Check whether the recorded users in any process observe the value at
-  /// more than one point in time. This is the case if they are in blocks that
-  /// are reached from different points at which the process resumes
-  /// execution, without suspending in between.
+  /// more than one point in time. This is the case if they are reached from
+  /// different points at which the process resumes execution, without
+  /// suspending in between. A process resumes at its entry block, at the
+  /// destinations of waits, and after coroutine calls.
   bool observedAtMultipleTimes();
 
 private:
-  /// The blocks containing the users, grouped by the region of the process.
-  SmallMapVector<Region *, SmallSetVector<Block *, 2>, 2> userBlocks;
+  /// The users, or their ancestors in the region of the process, grouped by
+  /// that region.
+  SmallMapVector<Region *, SmallSetVector<Operation *, 2>, 2> userOps;
 };
 
 } // namespace llhd

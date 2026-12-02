@@ -22,18 +22,38 @@ void ObservationTracker::addUsers(Value value) {
     if (!processOp)
       continue;
     auto &region = processOp.getBody();
-    if (auto *block = region.findAncestorBlockInRegion(*user->getBlock()))
-      userBlocks[&region].insert(block);
+    if (auto *op = region.findAncestorOpInRegion(*user))
+      userOps[&region].insert(op);
   }
 }
 
-/// Collect the blocks at which execution resumes and from which `block` is
-/// reached without suspending. These are the entry block and the destinations
-/// of `llhd.wait` ops.
-static void collectResumePoints(Block *block,
-                                SmallPtrSetImpl<Block *> &resumePoints) {
+/// A point at which a process resumes execution. This is either the start of a
+/// block, or the point after a coroutine call.
+using ResumePoint = PointerUnion<Block *, Operation *>;
+
+/// Find the last coroutine call in `block` before `op`, or in the entire block
+/// if `op` is null.
+static Operation *findLastCoroutineCall(Block *block, Operation *op) {
+  auto it = op ? op->getIterator() : block->end();
+  while (it != block->begin()) {
+    --it;
+    if (isa<CallCoroutineOp>(*it))
+      return &*it;
+  }
+  return nullptr;
+}
+
+/// Collect the points at which execution resumes and from which `op` is
+/// reached without suspending. These are the entry block, the destinations of
+/// `llhd.wait` ops, and the points after `llhd.call_coroutine` ops.
+static void collectResumePoints(Operation *op,
+                                SmallPtrSetImpl<ResumePoint> &resumePoints) {
+  if (auto *callOp = findLastCoroutineCall(op->getBlock(), op)) {
+    resumePoints.insert(callOp);
+    return;
+  }
   SmallPtrSet<Block *, 8> visited;
-  SmallVector<Block *> worklist{block};
+  SmallVector<Block *> worklist{op->getBlock()};
   while (!worklist.empty()) {
     auto *current = worklist.pop_back_val();
     if (!visited.insert(current).second)
@@ -43,6 +63,8 @@ static void collectResumePoints(Block *block,
     for (auto *predecessor : current->getPredecessors()) {
       if (isa<WaitOp>(predecessor->getTerminator()))
         resumePoints.insert(current);
+      else if (auto *callOp = findLastCoroutineCall(predecessor, nullptr))
+        resumePoints.insert(callOp);
       else
         worklist.push_back(predecessor);
     }
@@ -50,12 +72,12 @@ static void collectResumePoints(Block *block,
 }
 
 bool ObservationTracker::observedAtMultipleTimes() {
-  for (auto &[region, blocks] : userBlocks) {
-    if (blocks.size() < 2)
+  for (auto &[region, ops] : userOps) {
+    if (ops.size() < 2)
       continue;
-    SmallPtrSet<Block *, 4> resumePoints;
-    for (auto *block : blocks) {
-      collectResumePoints(block, resumePoints);
+    SmallPtrSet<ResumePoint, 4> resumePoints;
+    for (auto *op : ops) {
+      collectResumePoints(op, resumePoints);
       if (resumePoints.size() > 1)
         return true;
     }

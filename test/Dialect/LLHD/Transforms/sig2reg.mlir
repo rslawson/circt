@@ -277,6 +277,34 @@ hw.module @SkipObservedAtMultipleTimes(in %a : i42) {
   hw.output
 }
 
+// A coroutine call may suspend the process, such that the probes before and
+// after the call observe the signal at different times.
+// CHECK-LABEL: hw.module @SkipObservedAcrossCoroutineCall
+llhd.coroutine private @suspend() {
+  llhd.return
+}
+hw.module @SkipObservedAcrossCoroutineCall(in %a : i42) {
+  // CHECK: [[SIG:%.+]] = llhd.sig
+  // CHECK: llhd.prb [[SIG]]
+  // CHECK: llhd.call_coroutine @suspend
+  // CHECK: llhd.prb [[SIG]]
+  %c0 = hw.constant 0 : i42
+  %c1 = hw.constant 1 : i42
+  %x = llhd.sig %c0 : <i42>
+  llhd.assign %x, %a : i42
+  llhd.process {
+    %0 = llhd.prb %x : i42
+    %1 = comb.add %0, %c1 : i42
+    func.call @use_i42(%1) : (i42) -> ()
+    llhd.call_coroutine @suspend() : () -> ()
+    %2 = llhd.prb %x : i42
+    %3 = comb.add %2, %c1 : i42
+    func.call @use_i42(%3) : (i42) -> ()
+    llhd.halt
+  }
+  hw.output
+}
+
 // A single observation per process is fine.
 // CHECK-LABEL: hw.module @PromoteObservedAtSingleTime
 hw.module @PromoteObservedAtSingleTime(in %a : i42) {

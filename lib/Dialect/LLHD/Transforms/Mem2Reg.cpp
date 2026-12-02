@@ -301,6 +301,24 @@ struct BlockEntry : public LatticeNode {
   }
 };
 
+/// Check whether a block consists of a coroutine call. See
+/// `isolateCoroutineCalls`.
+static bool isCoroutineCallBlock(Block *block) {
+  return isa<CallCoroutineOp>(block->front());
+}
+
+/// Check whether control flow suspends when leaving a block. This is the case
+/// for waits and halts, and around coroutine calls, which may suspend the
+/// calling process. See `isolateCoroutineCalls`.
+static bool suspendsAtExit(Block *block) {
+  auto *terminator = block->getTerminator();
+  if (isa<HaltOp, WaitOp>(terminator))
+    return true;
+  if (isCoroutineCallBlock(block))
+    return true;
+  return llvm::any_of(terminator->getSuccessors(), isCoroutineCallBlock);
+}
+
 struct BlockExit : public LatticeNode {
   Block *block;
   LatticeValue *valueBefore;
@@ -310,8 +328,7 @@ struct BlockExit : public LatticeNode {
 
   BlockExit(Block *block, LatticeValue *valueBefore)
       : LatticeNode(Kind::BlockExit), block(block), valueBefore(valueBefore),
-        terminator(block->getTerminator()),
-        suspends(isa<HaltOp, WaitOp>(terminator)) {
+        terminator(block->getTerminator()), suspends(suspendsAtExit(block)) {
     assert(!valueBefore->nodeAfter);
     valueBefore->nodeAfter = this;
   }
@@ -989,9 +1006,35 @@ struct Promoter {
 };
 } // namespace
 
+/// Move each coroutine call into a separate block. A coroutine call may
+/// suspend the calling process, such that signals may change across the call,
+/// and drives must take effect before the call. Isolating the calls allows the
+/// edges into and out of the call blocks to be treated as suspensions, like
+/// the edges out of a wait. The blocks are merged again by later
+/// canonicalizations.
+static void isolateCoroutineCalls(Region &region) {
+  SmallVector<CallCoroutineOp> callOps;
+  region.walk([&](CallCoroutineOp op) {
+    if (op->getParentRegion() == &region)
+      callOps.push_back(op);
+  });
+  for (auto callOp : callOps) {
+    auto *block = callOp->getBlock();
+    auto *callBlock = block->splitBlock(callOp);
+    auto *afterBlock = callBlock->splitBlock(callOp->getNextNode());
+    OpBuilder builder(callOp->getContext());
+    builder.setInsertionPointToEnd(block);
+    cf::BranchOp::create(builder, callOp.getLoc(), callBlock);
+    builder.setInsertionPointToEnd(callBlock);
+    cf::BranchOp::create(builder, callOp.getLoc(), afterBlock);
+  }
+}
+
 LogicalResult Promoter::promote() {
   if (region.empty())
     return success();
+
+  isolateCoroutineCalls(region);
 
   computeLiveOutWait();
   findPromotableSlots();

@@ -1968,3 +1968,37 @@ llhd.coroutine @CoroutineLocalUninitialized(%arg0: i1, %arg1: !llhd.ref<i2>) {
   llhd.drv %arg1, %0 after %t : i2
   llhd.return
 }
+
+// A coroutine call may suspend the calling process. Drives must take effect
+// before the call, and the signal must be probed again after the call.
+llhd.coroutine private @suspend() {
+  llhd.return
+}
+
+// CHECK-LABEL: @CoroutineCallSuspends
+hw.module @CoroutineCallSuspends(in %u: i42, in %v: i42) {
+  %a = llhd.sig %u : <i42>
+  // CHECK: llhd.process
+  llhd.process {
+    // CHECK-NEXT: %0 = llhd.prb %a
+    // CHECK-NEXT: call @use_i42(%0)
+    // CHECK-NEXT: llhd.assign %a, %u
+    // CHECK-NEXT: cf.br [[BB1:\^.+]]
+    // CHECK-NEXT: [[BB1]]:
+    // CHECK-NEXT: llhd.call_coroutine @suspend
+    // CHECK-NEXT: cf.br [[BB2:\^.+]]
+    // CHECK-NEXT: [[BB2]]:
+    // CHECK-NEXT: [[TMP:%.+]] = llhd.prb %a
+    // CHECK-NEXT: call @use_i42([[TMP]])
+    // CHECK-NEXT: llhd.assign %a, %v
+    // CHECK-NEXT: llhd.halt
+    %0 = llhd.prb %a : i42
+    func.call @use_i42(%0) : (i42) -> ()
+    llhd.assign %a, %u : i42
+    llhd.call_coroutine @suspend() : () -> ()
+    %1 = llhd.prb %a : i42
+    func.call @use_i42(%1) : (i42) -> ()
+    llhd.assign %a, %v : i42
+    llhd.halt
+  }
+}
