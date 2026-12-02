@@ -2472,6 +2472,22 @@ moore.coroutine private @myTask(%arg0: !moore.ref<l1>) {
   moore.return
 }
 
+// Waits in coroutines probe their signal arguments before suspending, rather
+// than at the beginning of the coroutine.
+// CHECK-LABEL: llhd.coroutine private @waitTask
+// CHECK-SAME: (%arg0: !llhd.ref<i1>)
+// CHECK-NEXT:   cf.br ^[[WAIT:.+]]
+// CHECK:      ^[[WAIT]]:
+// CHECK-NEXT:   [[P:%.+]] = llhd.prb %arg0 : i1
+// CHECK:        llhd.wait ([[P]] : i1), ^
+moore.coroutine private @waitTask(%arg0: !moore.ref<l1>) {
+  moore.wait_event {
+    %0 = moore.read %arg0 : ref<l1>
+    moore.detect_event posedge %0 : l1
+  }
+  moore.return
+}
+
 // CHECK-LABEL: hw.module @CoroutineLowering
 moore.module @CoroutineLowering() {
   %clk = moore.variable : <l1>

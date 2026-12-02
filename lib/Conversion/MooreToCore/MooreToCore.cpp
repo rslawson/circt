@@ -751,10 +751,23 @@ struct WaitEventOpConversion : public OpConversionPattern<WaitEventOp> {
     // Determine the values used during event detection that are defined outside
     // the `wait_event`'s body region. We want to wait for a change on these
     // signals before we check if any interesting event happened.
+    //
+    // Signals defined outside the procedure are probed right after their
+    // definition, which yields their current value at any point. References
+    // defined in the procedure itself, such as the arguments of a task, are
+    // probed right before the `llhd.wait`, since a probe at their definition
+    // would only capture their value at that point.
     SmallVector<Value> observeValues;
+    Region *procRegion = waitBlock->getParent();
     getValuesToObserve(
         &clonedOp.getBody(),
-        [&](Value value) { setInsertionPointAfterDef(rewriter, value); },
+        [&](Value value) {
+          if (isa<llhd::RefType>(value.getType()) &&
+              procRegion->isAncestor(value.getParentRegion()))
+            rewriter.setInsertionPointToEnd(waitBlock);
+          else
+            setInsertionPointAfterDef(rewriter, value);
+        },
         typeConverter, rewriter, observeValues);
 
     // Create the `llhd.wait` op that suspends the current process and waits for
