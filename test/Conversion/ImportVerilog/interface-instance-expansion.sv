@@ -184,3 +184,22 @@ module ArrIfTop(output logic [7:0] sum);
   ArrIfProducer p(.ports(buses));
   ArrIfConsumer c(.ports(buses), .sum(sum));
 endmodule
+
+interface init_if(input logic clk);
+  int count = 1;
+  wire [7:0] w = 8'd42;
+  always @(posedge clk) count--;
+endinterface
+
+// Initializers of variables and nets in interfaces are preserved.
+// CHECK-LABEL: moore.module @InterfaceInitializers(
+module InterfaceInitializers(input logic clk, output int y,
+                             output logic [7:0] z);
+  // CHECK-DAG: [[C1:%.+]] = moore.constant 1 : i32
+  // CHECK-DAG: [[C42:%.+]] = moore.constant 42 : l8
+  // CHECK-DAG: %i_count = moore.variable [[C1]] : <i32>
+  // CHECK-DAG: %i_w = moore.assigned_variable [[C42]] : l8
+  init_if i(clk);
+  assign y = i.count;
+  assign z = i.w;
+endmodule

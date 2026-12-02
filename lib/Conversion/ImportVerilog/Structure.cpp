@@ -566,6 +566,35 @@ struct ModuleVisitor : public BaseVisitor {
       }
     }
 
+    // Lower the initializers of the expanded variables and nets now that all
+    // interface signals and port bindings are available, such that the
+    // initializers may refer to them.
+    for (const auto &member : instNode.body.members()) {
+      if (const auto *var = member.as_if<slang::ast::VariableSymbol>()) {
+        const auto *init = var->getInitializer();
+        if (!init)
+          continue;
+        auto varOp = cast<moore::VariableOp>(
+            lowering->expandedMembers.lookup(var).getDefiningOp());
+        auto initial = context.convertRvalueExpression(
+            *init, varOp.getType().getNestedType());
+        if (!initial)
+          return failure();
+        varOp.getInitialMutable().assign(initial);
+      } else if (const auto *net = member.as_if<slang::ast::NetSymbol>()) {
+        const auto *init = net->getInitializer();
+        if (!init)
+          continue;
+        auto netOp = cast<moore::NetOp>(
+            lowering->expandedMembers.lookup(net).getDefiningOp());
+        auto assignment = context.convertRvalueExpression(
+            *init, netOp.getType().getNestedType());
+        if (!assignment)
+          return failure();
+        netOp.getAssignmentMutable().assign(assignment);
+      }
+    }
+
     // Lower executable interface body members now that all interface signals
     // and port bindings are available in the scoped `valueSymbols` table.
     for (const auto &member : instNode.body.members()) {
