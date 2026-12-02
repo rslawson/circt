@@ -508,3 +508,19 @@ moore.module @SelfAssignNet() {
   %0 = moore.read %w : ref<l1>
   moore.assign %w, %0 : ref<l1>
 }
+
+// Extractions of integers from constants preserve the unknown bits.
+// CHECK-LABEL: func.func @ExtractConstant
+func.func @ExtractConstant() -> (!moore.l4, !moore.l20, !moore.l20) {
+  // CHECK-DAG: [[A:%.+]] = moore.constant b10ZX : l4
+  // CHECK-DAG: [[B:%.+]] = moore.constant h2ZZZZ : l20
+  // CHECK-DAG: [[C:%.+]] = moore.constant h1ZZZ : l20
+  // CHECK: return [[A]], [[B]], [[C]]
+  %0 = moore.constant b1110ZX01 : l8
+  %1 = moore.extract %0 from 2 : l8 -> l4
+  %2 = moore.constant h2ZZZZ01ZZZ : l40
+  %3 = moore.sbv_to_packed %2 : array<2 x l20>
+  %4 = moore.extract %3 from 1 : array<2 x l20> -> l20
+  %5 = moore.extract %3 from 0 : array<2 x l20> -> l20
+  return %1, %4, %5 : !moore.l4, !moore.l20, !moore.l20
+}

@@ -982,6 +982,44 @@ LogicalResult StructExtractOp::verify() {
   return success();
 }
 
+//===----------------------------------------------------------------------===//
+// ExtractOp
+//===----------------------------------------------------------------------===//
+
+/// Fold extractions of integers from constants, directly or through a packed
+/// array of integers created from a constant. This preserves the unknown bits
+/// of the constant, which matter for comparisons such as wildcard equality,
+/// even after the constant has been split into the elements of an array.
+LogicalResult ExtractOp::canonicalize(ExtractOp op, PatternRewriter &rewriter) {
+  auto resultType = dyn_cast<IntType>(op.getType());
+  if (!resultType)
+    return failure();
+
+  // Determine the constant and the bit offset of the extracted bits.
+  ConstantOp constOp;
+  uint64_t bitOffset = op.getLowBit();
+  if (auto sbvOp = op.getInput().getDefiningOp<SBVToPackedOp>()) {
+    auto arrayType = dyn_cast<ArrayType>(sbvOp.getType());
+    if (!arrayType || arrayType.getElementType() != resultType)
+      return failure();
+    bitOffset *= resultType.getWidth();
+    constOp = sbvOp.getInput().getDefiningOp<ConstantOp>();
+  } else if (isa<IntType>(op.getInput().getType())) {
+    constOp = op.getInput().getDefiningOp<ConstantOp>();
+  }
+  if (!constOp)
+    return failure();
+
+  const auto &value = constOp.getValue();
+  auto width = resultType.getWidth();
+  if (bitOffset + width > value.getBitWidth())
+    return failure();
+  FVInt result(value.getRawValue().extractBits(width, bitOffset),
+               value.getRawUnknown().extractBits(width, bitOffset));
+  rewriter.replaceOpWithNewOp<ConstantOp>(op, resultType, result);
+  return success();
+}
+
 OpFoldResult StructExtractOp::fold(FoldAdaptor adaptor) {
   // Extract on a constant struct input.
   if (auto fields = dyn_cast_or_null<DictionaryAttr>(adaptor.getInput()))

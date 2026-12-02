@@ -1946,6 +1946,7 @@ def ExtractOp : MooreOp<"extract", [Pure]> {
   let assemblyFormat = [{
     $input `from` $lowBit attr-dict `:` type($input) `->` type($result)
   }];
+  let hasCanonicalizeMethod = 1;
 }
 
 def DynExtractOp : MooreOp<"dyn_extract", [Pure]> {
