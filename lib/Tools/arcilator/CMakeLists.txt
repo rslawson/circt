@@ -14,6 +14,7 @@ add_circt_library(CIRCTArcilator
   CIRCTExportArc
   CIRCTHWTransforms
   CIRCTLLHD
+  CIRCTLLHDTransforms
   CIRCTOMTransforms
   CIRCTSeqToSV
   CIRCTSeqTransforms

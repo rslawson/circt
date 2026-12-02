@@ -21,6 +21,7 @@
 #include "circt/Dialect/Arc/ArcPasses.h"
 #include "circt/Dialect/Emit/EmitPasses.h"
 #include "circt/Dialect/HW/HWPasses.h"
+#include "circt/Dialect/LLHD/LLHDPasses.h"
 #include "circt/Dialect/OM/OMPasses.h"
 #include "circt/Dialect/Seq/SeqPasses.h"
 #include "circt/Dialect/Sim/SimPasses.h"
@@ -75,6 +76,10 @@ void circt::populateArcConversionPipeline(OpPassManager &pm,
     pm.addPass(createCSEPass());
     pm.addPass(createCanonicalizerPass());
   }
+  // Promote signals that became redundant through flattening, and resolve
+  // signals that merely alias other signals. Otherwise logic reading such a
+  // signal would observe changes later than logic reading the original.
+  pm.addNestedPass<hw::HWModuleOp>(llhd::createSig2RegPass());
   pm.addPass(arc::createLowerProcessesPass());
   {
     ConvertToArcsPassOptions opts;

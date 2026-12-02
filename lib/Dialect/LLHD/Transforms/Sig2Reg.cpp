@@ -97,6 +97,25 @@ static bool dependsOnOwnProbe(Value value, Operation *signal) {
   return false;
 }
 
+/// Check if `signal` is an alias of another signal, which is the case if its
+/// only drive is an unconditional assignment without delay of a probe of the
+/// other signal. Returns the other signal, or null.
+static Value getAliasedSignal(SignalOp signal, DriveLikeOp drive) {
+  if (!drive || drive.getTime() || drive.getEnable())
+    return {};
+  auto probeOp = drive.getValue().getDefiningOp<ProbeOp>();
+  if (!probeOp || probeOp->getBlock() != signal->getBlock())
+    return {};
+  auto aliased = probeOp.getSignal();
+  if (aliased == signal.getResult() ||
+      aliased.getType() != signal.getResult().getType())
+    return {};
+  if (auto *defOp = aliased.getDefiningOp();
+      defOp && defOp->getBlock() != signal->getBlock())
+    return {};
+  return aliased;
+}
+
 void Sig2RegPass::promote(Operation *op) {
   auto signalOp = dyn_cast<SignalOp>(op);
   auto netOp = dyn_cast<NetOp>(op);
@@ -187,8 +206,27 @@ void Sig2RegPass::promote(Operation *op) {
     if (auto probeOp = dyn_cast<ProbeOp>(user))
       tracker.addUsers(probeOp);
   if (tracker.observedAtMultipleTimes()) {
+    // If the signal is an alias of another signal, probe that signal instead.
+    // This keeps the observation behavior of the probes the same, but removes
+    // the indirection through this signal. For example, a register clocked by
+    // a signal assigned from a clock would otherwise see the clock edge later
+    // than a register clocked by the original clock.
+    Value aliased;
+    if (signalOp)
+      aliased = getAliasedSignal(signalOp, drive);
+    if (aliased) {
+      LLVM_DEBUG(llvm::dbgs() << "- Replacing alias " << *op << "\n");
+      for (auto *user : llvm::make_early_inc_range(op->getUsers()))
+        if (auto probeOp = dyn_cast<ProbeOp>(user))
+          probeOp.getSignalMutable().assign(aliased);
+      drive->erase();
+      signalsToErase.push_back(op);
+      ++numPromoted;
+      return;
+    }
+
     LLVM_DEBUG(llvm::dbgs()
-               << "- Skipping " << op << " (observed at multiple times)\n");
+               << "- Skipping " << *op << " (observed at multiple times)\n");
     ++numSkipped;
     return;
   }

@@ -323,6 +323,42 @@ hw.module @SkipObservedAcrossCoroutineCall(in %a : i42) {
   hw.output
 }
 
+// A signal that is only assigned the probe of another signal is an alias of
+// that signal. If it cannot be promoted, probe the aliased signal instead.
+// CHECK-LABEL: hw.module @ReplaceAlias
+hw.module @ReplaceAlias(in %a : i42) {
+  // CHECK: [[Y:%y]] = llhd.sig
+  // CHECK-NOT: %x = llhd.sig
+  // CHECK-NOT: llhd.assign
+  // CHECK: llhd.process
+  // CHECK: llhd.assign [[Y]], %a
+  // CHECK: llhd.process
+  // CHECK: llhd.prb [[Y]]
+  // CHECK: llhd.prb [[Y]]
+  %c0 = hw.constant 0 : i42
+  %c1 = hw.constant 1 : i42
+  %y = llhd.sig name "y" %c0 : <i42>
+  %x = llhd.sig name "x" %c0 : <i42>
+  %4 = llhd.prb %y : i42
+  llhd.assign %x, %4 : i42
+  llhd.process {
+    llhd.assign %y, %a : i42
+    llhd.halt
+  }
+  llhd.process {
+    %0 = llhd.prb %x : i42
+    %1 = comb.add %0, %c1 : i42
+    func.call @use_i42(%1) : (i42) -> ()
+    llhd.wait ^bb1
+  ^bb1:
+    %2 = llhd.prb %x : i42
+    %3 = comb.add %2, %c1 : i42
+    func.call @use_i42(%3) : (i42) -> ()
+    llhd.halt
+  }
+  hw.output
+}
+
 // A single observation per process is fine.
 // CHECK-LABEL: hw.module @PromoteObservedAtSingleTime
 hw.module @PromoteObservedAtSingleTime(in %a : i42) {
