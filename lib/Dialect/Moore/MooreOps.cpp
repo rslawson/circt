@@ -796,6 +796,47 @@ LogicalResult ConcatOp::inferReturnTypes(
   return success();
 }
 
+OpFoldResult ConcatOp::fold(FoldAdaptor adaptor) {
+  // Concatenate constant operands bit by bit, keeping their X and Z bits. This
+  // keeps the Z bits of wildcard patterns such as `{{4{1'b?}}, 4'b0101}` in
+  // `casez` items visible to their lowering.
+  unsigned width = getType().getWidth();
+  APInt value(width, 0), unknown(width, 0);
+  for (auto operand : adaptor.getValues()) {
+    auto attr = dyn_cast_or_null<FVIntegerAttr>(operand);
+    if (!attr)
+      return {};
+    const auto &fv = attr.getValue();
+    width -= fv.getBitWidth();
+    value.insertBits(fv.getRawValue(), width);
+    unknown.insertBits(fv.getRawUnknown(), width);
+  }
+  return FVIntegerAttr::get(getContext(),
+                            FVInt(std::move(value), std::move(unknown)));
+}
+
+//===----------------------------------------------------------------------===//
+// ReplicateOp
+//===----------------------------------------------------------------------===//
+
+OpFoldResult ReplicateOp::fold(FoldAdaptor adaptor) {
+  auto attr = dyn_cast_or_null<FVIntegerAttr>(adaptor.getValue());
+  if (!attr)
+    return {};
+  const auto &fv = attr.getValue();
+  unsigned width = getType().getWidth();
+  unsigned inputWidth = fv.getBitWidth();
+  if (inputWidth == 0 || width % inputWidth != 0)
+    return {};
+  APInt value(width, 0), unknown(width, 0);
+  for (unsigned i = 0; i < width; i += inputWidth) {
+    value.insertBits(fv.getRawValue(), i);
+    unknown.insertBits(fv.getRawUnknown(), i);
+  }
+  return FVIntegerAttr::get(getContext(),
+                            FVInt(std::move(value), std::move(unknown)));
+}
+
 //===----------------------------------------------------------------------===//
 // ConcatRefOp
 //===----------------------------------------------------------------------===//
