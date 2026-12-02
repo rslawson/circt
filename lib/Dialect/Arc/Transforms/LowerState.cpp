@@ -122,6 +122,7 @@ struct OpLowering {
                          SmallVectorImpl<signals::Projection> &projections);
 
   scf::IfOp createIfClockOp(Value clock);
+  void lowerClock(Value clock);
 
   // Value Lowering. These functions are called from the `lower()` functions
   // above. They handle values used by the `op`. This can generate reads from
@@ -246,7 +247,7 @@ struct ModuleLowering {
   LogicalResult run();
   LogicalResult lowerOp(Operation *op);
   Value getAllocatedState(OpResult result);
-  Value detectPosedge(Value clock);
+  Value detectPosedge(Value clock, Value initialClock);
   OpBuilder &getBuilder(Phase phase);
   Value requireLoweredValue(Value value, Phase phase, Location useLoc);
   SignalStorage &getSignalStorage(llhd::SignalOp op);
@@ -434,8 +435,10 @@ LogicalResult ModuleLowering::lowerOp(Operation *op) {
     phases = {Phase::Initial, Phase::New};
 
   for (auto phase : phases) {
+    // Phases may have been lowered already as part of the fan-in of another
+    // op, for example the initial value of a state that acts as a clock.
     if (loweredOps.contains({op, phase}))
-      return success();
+      continue;
     opsWorklist.push_back(OpLowering(op, phase, *this));
     opsSeen.insert({op, phase});
   }
@@ -531,8 +534,10 @@ Value ModuleLowering::getAllocatedState(OpResult result) {
 }
 
 /// Allocate the necessary storage, reads, writes, and comparisons to detect a
-/// rising edge on a clock value.
-Value ModuleLowering::detectPosedge(Value clock) {
+/// rising edge on a clock value. The previous clock value starts out as the
+/// clock's value in the initial phase, such that a clock initialized to 1, for
+/// example through a variable initializer, has no rising edge at time zero.
+Value ModuleLowering::detectPosedge(Value clock, Value initialClock) {
   auto loc = clock.getLoc();
   if (isa<seq::ClockType>(clock.getType()))
     clock = seq::FromClockOp::create(builder, loc, clock);
@@ -540,6 +545,9 @@ Value ModuleLowering::detectPosedge(Value clock) {
   // Allocate storage to store the previous clock value.
   auto oldStorage = AllocStateOp::create(
       allocBuilder, loc, StateType::get(builder.getI1Type()), storageArg);
+  if (isa<seq::ClockType>(initialClock.getType()))
+    initialClock = seq::FromClockOp::create(initialBuilder, loc, initialClock);
+  StateWriteOp::create(initialBuilder, loc, oldStorage, initialClock);
 
   // Read the old clock value from storage and write the new clock value to
   // storage.
@@ -1582,7 +1590,7 @@ LogicalResult OpLowering::lowerStateful(
   // enable, in order to compute the updated "new" value. The clock needs to be
   // the "new" value though, such that other states can act as a clock source.
   if (initial) {
-    lowerValue(clock, module.getClockPhase(clock));
+    lowerClock(clock);
     if (enable)
       lowerValue(enable, Phase::Old);
     if (reset)
@@ -1725,7 +1733,7 @@ LogicalResult OpLowering::lower(MemoryOp op) {
       lowerValue(read, Phase::Old);
     for (auto write : writes) {
       if (write.getClock())
-        lowerValue(write.getClock(), module.getClockPhase(write.getClock()));
+        lowerClock(write.getClock());
       for (auto input : write.getInputs())
         lowerValue(input, Phase::Old);
     }
@@ -2133,7 +2141,8 @@ LogicalResult OpLowering::lower(hw::TriggeredOp op) {
     return success();
   }
 
-  lowerValue(op.getTrigger(), module.getClockPhase(op.getTrigger()));
+  if (initial)
+    lowerClock(op.getTrigger());
   SmallVector<Value> inputs;
   for (auto input : op.getInputs())
     inputs.push_back(lowerValue(input, Phase::Old));
@@ -2309,7 +2318,7 @@ LogicalResult OpLowering::lower(sim::ClockedTerminateOp op) {
     return success();
 
   if (initial) {
-    lowerValue(op.getClock(), module.getClockPhase(op.getClock()));
+    lowerClock(op.getClock());
     lowerValue(op.getCondition(), phase);
     return success();
   }
@@ -2565,6 +2574,14 @@ LogicalResult OpLowering::lowerDrive(Operation *op, Value signal, Value value,
   return success();
 }
 
+/// Lower a clock in the phases needed by `createIfClockOp`: the phase in which
+/// its edges are detected, and the initial phase, which provides the clock's
+/// value before the first evaluation.
+void OpLowering::lowerClock(Value clock) {
+  lowerValue(clock, module.getClockPhase(clock));
+  lowerValue(clock, Phase::Initial);
+}
+
 /// Create the operations necessary to detect a posedge on the given clock,
 /// potentially reusing a previous posedge detection, and create an `scf.if`
 /// operation for that posedge. This also tries to reuse an `scf.if` operation
@@ -2574,11 +2591,12 @@ scf::IfOp OpLowering::createIfClockOp(Value clock) {
   if (!posedge) {
     auto phase = module.getClockPhase(clock);
     auto loweredClock = lowerValue(clock, phase);
-    if (!loweredClock)
+    auto initialClock = lowerValue(clock, Phase::Initial);
+    if (!loweredClock || !initialClock)
       return {};
     if (phase == Phase::Clock)
       module.clockPhaseClocks.push_back(loweredClock);
-    posedge = module.detectPosedge(loweredClock);
+    posedge = module.detectPosedge(loweredClock, initialClock);
   }
   return createOrReuseIf(module.builder, posedge, false);
 }

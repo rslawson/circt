@@ -111,6 +111,15 @@ hw.module @ReadsAfterUpdate(in %clock: !seq.clock, in %a: i42, out b: i42) {
 hw.module @ClockDivBy4(in %clock: !seq.clock, out z: !seq.clock) {
   // CHECK: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
   // CHECK: [[Q1:%.+]] = arc.alloc_state %arg0 {name = "q1"}
+  // The previous values of the clocks start out as their initial values.
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[INIT_CLOCK:%.+]] = arc.state_read %in_clock
+  // CHECK-NEXT:   [[INIT_CLOCK_I1:%.+]] = seq.from_clock [[INIT_CLOCK]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[INIT_CLOCK_I1]]
+  // CHECK-NEXT:   [[INIT_Q0:%.+]] = arc.state_read [[Q0]]
+  // CHECK-NEXT:   [[INIT_Q0_I1:%.+]] = seq.from_clock [[INIT_Q0]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[INIT_Q0_I1]]
+  // CHECK-NEXT: }
   // CHECK: [[TMP1:%.+]] = arc.state_read %in_clock
   // CHECK: [[Q0_START:%.+]] = arc.state_read [[Q0]]
   // CHECK: [[TMP2:%.+]] = seq.from_clock [[TMP1]]
@@ -136,6 +145,19 @@ hw.module @ClockDivBy4(in %clock: !seq.clock, out z: !seq.clock) {
   // CHECK: scf.if [[CHANGED]] {
   // CHECK:   arc.set_next_wakeup
   // CHECK: }
+  hw.output %q1 : !seq.clock
+}
+
+// A state used as a clock is still updated if its initial value is lowered as
+// part of the posedge detection of a state defined before it.
+// CHECK-LABEL: arc.model @ClockDivBy4Reversed
+hw.module @ClockDivBy4Reversed(in %clock: !seq.clock, out z: !seq.clock) {
+  // CHECK-DAG: [[Q1:%.+]] = arc.alloc_state %arg0 {name = "q1"}
+  // CHECK-DAG: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
+  // CHECK: arc.state_write [[Q1]]
+  // CHECK: arc.state_write [[Q0]]
+  %q1 = arc.state @Not(%q1) clock %q0 latency 1 {names = ["q1"]} : (!seq.clock) -> !seq.clock
+  %q0 = arc.state @Not(%q0) clock %clock latency 1 {names = ["q0"]} : (!seq.clock) -> !seq.clock
   hw.output %q1 : !seq.clock
 }
 
@@ -468,6 +490,9 @@ hw.module @StateInitializerUsesOtherState(in %clock: !seq.clock, in %a: i42, in 
   // CHECK: [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
   // CHECK: [[Q1:%.+]] = arc.alloc_state %arg0 {name = "q1"}
   // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[CLOCK:%.+]] = arc.state_read %in_clock
+  // CHECK-NEXT:   [[CLOCK_I1:%.+]] = seq.from_clock [[CLOCK]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[CLOCK_I1]]
   // CHECK-NEXT:   [[A:%.+]] = arc.state_read %in_a
   // CHECK-NEXT:   arc.state_write [[Q0]] = [[A]]
   // CHECK-NEXT:   [[TMP1:%.+]] = arc.state_read [[Q0]]
@@ -488,6 +513,9 @@ hw.module @StateInitializerUsesOtherState(in %clock: !seq.clock, in %a: i42, in 
 hw.module @StateInitializerUsesInitial(in %clock: !seq.clock) {
   // CHECK:      [[Q0:%.+]] = arc.alloc_state %arg0 {name = "q0"}
   // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[CLOCK:%.+]] = arc.state_read %in_clock
+  // CHECK-NEXT:   [[CLOCK_I1:%.+]] = seq.from_clock [[CLOCK]]
+  // CHECK-NEXT:   arc.state_write {{%.+}} = [[CLOCK_I1]]
   // CHECK-NEXT:   [[TMP1:%.+]] = hw.constant 9001
   // CHECK-NEXT:   [[TMP2:%.+]] = comb.xor [[TMP1]]
   // CHECK-NEXT:   arc.state_write [[Q0]] = [[TMP2]]
@@ -631,6 +659,8 @@ hw.module @OpsWithRegions(in %clock: !seq.clock, in %a: i42, in %b: i1, out c: i
 hw.module @Triggered(in %clock: i1, in %a: i42) {
   // CHECK: [[IN_CLOCK:%.+]] = arc.root_input "clock"
   // CHECK: [[IN_A:%.+]] = arc.root_input "a"
+  // CHECK: arc.initial {
+  // CHECK: }
   // CHECK-DAG: [[A:%.+]] = arc.state_read [[IN_A]]
   // CHECK-DAG: [[CLOCK:%.+]] = arc.state_read [[IN_CLOCK]]
   // CHECK: [[OLD_CLOCK:%.+]] = arc.state_read
@@ -687,7 +717,9 @@ hw.module @TestSimToArcTerminateSuccess(in %clock: !seq.clock, in %cond: i1) {
   // CHECK: %[[IN_CLK:.*]] = arc.root_input "clock"
   // CHECK: %[[IN_COND:.*]] = arc.root_input "cond"
   // CHECK: %[[LAST_CLK_PTR:.*]] = arc.alloc_state %arg0
-  
+  // CHECK: arc.initial {
+  // CHECK: }
+
   // CHECK: %[[CLK_VAL:.*]] = arc.state_read %[[IN_CLK]] : <!seq.clock>
   // CHECK: %[[CURR_CLK:.*]] = seq.from_clock %[[CLK_VAL]]
 
@@ -714,7 +746,9 @@ hw.module @TestSimToArcTerminateFailure(in %clock: !seq.clock, in %cond: i1) {
   // CHECK: %[[IN_CLK:.*]] = arc.root_input "clock"
   // CHECK: %[[IN_COND:.*]] = arc.root_input "cond"
   // CHECK: %[[LAST_CLK_PTR:.*]] = arc.alloc_state %arg0
-  
+  // CHECK: arc.initial {
+  // CHECK: }
+
   // CHECK: %[[CLK_VAL:.*]] = arc.state_read %[[IN_CLK]] : <!seq.clock>
   // CHECK: %[[CURR_CLK:.*]] = seq.from_clock %[[CLK_VAL]]
 
