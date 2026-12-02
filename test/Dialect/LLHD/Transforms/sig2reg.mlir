@@ -277,6 +277,24 @@ hw.module @SkipObservedAtMultipleTimes(in %a : i42) {
   hw.output
 }
 
+// A signal whose driven value depends combinationally on the signal itself is
+// not promoted, since that would create a cycle of values. A dependency through
+// a register is fine, see `@PromoteRegisterObservingSignal`.
+// CHECK-LABEL: hw.module @SkipCombinationalSelfLoop
+hw.module @SkipCombinationalSelfLoop(out o : i1) {
+  // CHECK: %s = llhd.sig
+  // CHECK: [[P:%.+]] = llhd.prb %s
+  // CHECK: [[X:%.+]] = comb.xor [[P]]
+  // CHECK: llhd.assign %s, [[X]]
+  %true = hw.constant true
+  %false = hw.constant false
+  %s = llhd.sig %false : <i1>
+  %0 = llhd.prb %s : i1
+  %1 = comb.xor %0, %true : i1
+  llhd.assign %s, %1 : i1
+  hw.output %0 : i1
+}
+
 // A coroutine call may suspend the process, such that the probes before and
 // after the call observe the signal at different times.
 // CHECK-LABEL: hw.module @SkipObservedAcrossCoroutineCall

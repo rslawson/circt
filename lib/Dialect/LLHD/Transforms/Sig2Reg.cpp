@@ -11,6 +11,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "ObservationUtils.h"
+#include "circt/Dialect/Comb/CombDialect.h"
 #include "circt/Dialect/HW/HWOps.h"
 #include "circt/Dialect/LLHD/LLHDOps.h"
 #include "circt/Dialect/LLHD/LLHDPasses.h"
@@ -50,23 +51,33 @@ void Sig2RegPass::runOnOperation() {
   signalsToErase.clear();
 }
 
-/// Check whether `value` depends on a probe of `signal` through a process. The
-/// results of a process only become defined once it runs, at which point it
-/// may have observed the signal's previous value, such as its initial value.
-/// Replacing the probe with the process result would lose that value.
-static bool dependsOnProbeThroughProcess(Value value, Operation *signal) {
-  SmallVector<std::pair<Value, bool>> worklist{{value, false}};
-  DenseSet<Value> seen[2];
+/// Check whether `value` depends on a probe of `signal` combinationally or
+/// through a process. A combinational dependency forms a loop through the
+/// signal, which promotion would turn into a cycle of values. The results of a
+/// process only become defined once it runs, at which point it may have
+/// observed the signal's previous value, such as its initial value. Replacing
+/// the probe with the process result would lose that value.
+static bool dependsOnOwnProbe(Value value, Operation *signal) {
+  // Track whether the path to a value goes through a process, and whether it
+  // is purely combinational.
+  struct Item {
+    Value value;
+    bool throughProcess;
+    bool combinational;
+  };
+  SmallVector<Item> worklist{{value, false, true}};
+  DenseSet<Value> seen[2][2];
   SetVector<Value> usedAbove;
   while (!worklist.empty()) {
-    auto [value, throughProcess] = worklist.pop_back_val();
-    if (!seen[throughProcess].insert(value).second)
+    auto [value, throughProcess, combinational] = worklist.pop_back_val();
+    if (!seen[throughProcess][combinational].insert(value).second)
       continue;
     auto *defOp = value.getDefiningOp();
     if (!defOp || defOp->getBlock() != signal->getBlock())
       continue;
     if (isa<ProbeOp, ProbeNetOp>(defOp)) {
-      if (throughProcess && defOp->getOperand(0).getDefiningOp() == signal)
+      if ((throughProcess || combinational) &&
+          defOp->getOperand(0).getDefiningOp() == signal)
         return true;
       continue;
     }
@@ -74,10 +85,14 @@ static bool dependsOnProbeThroughProcess(Value value, Operation *signal) {
       usedAbove.clear();
       getUsedValuesDefinedAbove(defOp->getRegions(), usedAbove);
       for (auto used : usedAbove)
-        worklist.push_back({used, true});
+        worklist.push_back({used, true, false});
     }
+    bool isCombinational =
+        isa<comb::CombDialect, hw::HWDialect>(defOp->getDialect()) &&
+        !isa<hw::InstanceOp>(defOp);
     for (auto operand : defOp->getOperands())
-      worklist.push_back({operand, throughProcess});
+      worklist.push_back(
+          {operand, throughProcess, combinational && isCombinational});
   }
   return false;
 }
@@ -178,10 +193,11 @@ void Sig2RegPass::promote(Operation *op) {
     return;
   }
 
-  // We can't promote signals driven by a process that observes the signal.
-  if (drive && dependsOnProbeThroughProcess(drive.getValue(), op)) {
+  // We can't promote signals whose driven value depends on the signal itself,
+  // directly or through a process that observes the signal.
+  if (drive && dependsOnOwnProbe(drive.getValue(), op)) {
     LLVM_DEBUG(llvm::dbgs() << "- Skipping " << *op
-                            << " (driven by process observing signal)\n");
+                            << " (driven value depends on signal)\n");
     ++numSkipped;
     return;
   }
