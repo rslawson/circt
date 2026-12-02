@@ -73,6 +73,13 @@ struct LowerDPIFuncPass : public sim::impl::LowerDPIFuncBase<LowerDPIFuncPass> {
 
 } // namespace
 
+/// Whether an input argument is passed to the C function through a pointer to
+/// its value.
+static bool isPassedByPointer(const sim::DPIArgument &arg) {
+  auto intType = dyn_cast<IntegerType>(arg.type);
+  return intType && intType.getWidth() > 64;
+}
+
 LogicalResult LowerDPIFuncPass::lowerDPIFuncOp(sim::DPIFuncOp simFunc,
                                                LoweringState &loweringState,
                                                SymbolTable &symbolTable) {
@@ -100,7 +107,14 @@ LogicalResult LowerDPIFuncPass::lowerDPIFuncOp(sim::DPIFuncOp simFunc,
 
     switch (arg.dir) {
     case sim::DPIDirection::Input:
-      dpiFunctionArgumentTypes.push_back(arg.type);
+      // C has no integer types wider than 64 bits. Wider packed arrays are
+      // passed as `const svBitVecVal *`, which points to the value laid out
+      // the same way as in memory.
+      if (isPassedByPointer(arg))
+        dpiFunctionArgumentTypes.push_back(
+            LLVM::LLVMPointerType::get(arg.type.getContext()));
+      else
+        dpiFunctionArgumentTypes.push_back(arg.type);
       break;
     case sim::DPIDirection::Output:
     case sim::DPIDirection::InOut:
@@ -170,10 +184,20 @@ LogicalResult LowerDPIFuncPass::lowerDPIFuncOp(sim::DPIFuncOp simFunc,
   size_t inputIndex = 0;
   for (auto &arg : dpiArgs) {
     switch (arg.dir) {
-    case sim::DPIDirection::Input:
-      functionInputs.push_back(funcOp.getArgument(inputIndex));
+    case sim::DPIDirection::Input: {
+      Value input = funcOp.getArgument(inputIndex);
       ++inputIndex;
+      if (isPassedByPointer(arg)) {
+        auto one =
+            LLVM::ConstantOp::create(builder, builder.getI64IntegerAttr(1));
+        auto alloca = LLVM::AllocaOp::create(
+            builder, builder.getType<LLVM::LLVMPointerType>(), arg.type, one);
+        LLVM::StoreOp::create(builder, input, alloca);
+        input = alloca;
+      }
+      functionInputs.push_back(input);
       break;
+    }
     case sim::DPIDirection::Return:
       break;
     case sim::DPIDirection::Ref:
