@@ -190,6 +190,10 @@ struct ModuleLowering {
   /// `getContinuousAssignValue`. A null value indicates that a signal's initial
   /// value is not taken from a continuous assignment.
   DenseMap<Operation *, Value> continuousAssignValues;
+  /// Assignments of constants to signals with multiple drivers, which are
+  /// applied once as the initial value of the signal. See
+  /// `getContinuousAssignValue`.
+  DenseSet<Operation *> initialAssigns;
   /// A mapping from unlowered clocks to a value indicating a posedge. This is
   /// used to not create an excessive number of posedge detectors.
   DenseMap<Value, Value> loweredPosedges;
@@ -2368,22 +2372,50 @@ Value ModuleLowering::getContinuousAssignValue(llhd::SignalOp op) {
   // signals that depend on themselves.
   continuousAssignValues[op] = {};
 
+  // Check whether an op is an unconditional assignment of the entire signal in
+  // the module.
+  auto isWholeAssign = [&](Operation *user) {
+    auto userAssign = dyn_cast<llhd::AssignOp>(user);
+    return userAssign && !userAssign.getEnable() &&
+           userAssign.getSignal() == op.getResult() &&
+           userAssign->getParentOp() == op->getParentOp();
+  };
+
   // Find the single driver. Coroutines may receive the signal to read it, for
   // example through a hierarchical reference. A variable that is continuously
   // assigned cannot be written by procedures, so they do not drive it.
   llhd::AssignOp assignOp;
+  bool multipleDrivers = false;
   for (auto *user : op->getUsers()) {
     if (isa<llhd::ProbeOp, CoroutineInstanceOp>(user))
       continue;
-    auto userAssign = dyn_cast<llhd::AssignOp>(user);
-    if (!userAssign || assignOp || userAssign.getEnable() ||
-        userAssign.getSignal() != op.getResult() ||
-        userAssign->getParentOp() != op->getParentOp())
-      return {};
-    assignOp = userAssign;
+    if (!isWholeAssign(user) || assignOp)
+      multipleDrivers = true;
+    else
+      assignOp = cast<llhd::AssignOp>(user);
   }
-  if (!assignOp)
-    return {};
+
+  // An assignment of a constant only changes the signal once, at the beginning
+  // of the simulation. For example, an initial procedure that assigns a
+  // constant is lowered to such an assignment. Other drivers, such as
+  // coroutines of later initial procedures, may overwrite the value. Apply the
+  // assignment as the initial value of the signal, rather than in the first
+  // evaluation, which would overwrite the values assigned by coroutines in that
+  // evaluation.
+  Value constValue;
+  for (auto *user : op->getUsers()) {
+    if (!isWholeAssign(user))
+      continue;
+    auto value = cast<llhd::AssignOp>(user).getValue();
+    if (!value.getDefiningOp<hw::ConstantOp>())
+      continue;
+    initialAssigns.insert(user);
+    constValue = value;
+  }
+  if (multipleDrivers || !assignOp) {
+    continuousAssignValues[op] = constValue;
+    return constValue;
+  }
 
   // Make sure that the assigned value does not depend on the signal, through
   // combinational ops and other continuously assigned signals. Give up on
@@ -2513,6 +2545,11 @@ LogicalResult OpLowering::lower(llhd::ProbeOp op) {
 }
 
 LogicalResult OpLowering::lower(llhd::AssignOp op) {
+  if (auto signalOp = op.getSignal().getDefiningOp<llhd::SignalOp>()) {
+    module.getContinuousAssignValue(signalOp);
+    if (module.initialAssigns.contains(op))
+      return success();
+  }
   return lowerDrive(op, op.getSignal(), op.getValue(), op.getEnable(), {});
 }
 

@@ -1086,6 +1086,26 @@ hw.module @SignalTaps(in %v: i8) {
   hw.output
 }
 
+// Assignments of constants are applied as the initial value of the signal,
+// rather than in the first evaluation. Otherwise, they would overwrite the value
+// assigned by a coroutine in the first evaluation.
+// CHECK-LABEL: arc.model @ConstantAssignAndCoroutine
+hw.module @ConstantAssignAndCoroutine(in %en: i1) {
+  // CHECK:      [[V:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i8>
+  // CHECK:      arc.initial {
+  // CHECK-NEXT:   [[C42:%.+]] = hw.constant 42 : i8
+  // CHECK-NEXT:   arc.state_write [[V]] = [[C42]] : <i8>
+  // CHECK-NEXT: }
+  // CHECK-NOT:  arc.state_write [[V]] =
+  // CHECK:      arc.coroutine.call @SignalCoroutine({{%.+}}, {{%.+}}, [[V]],
+  %c0_i8 = hw.constant 0 : i8
+  %c42_i8 = hw.constant 42 : i8
+  %s = llhd.sig %c0_i8 : <i8>
+  llhd.assign %s, %c42_i8 : i8
+  arc.coroutine.instance @SignalCoroutine(%s, %en) sensitive [true, false] : (!llhd.ref<i8>, i1) -> ()
+  hw.output
+}
+
 // Coroutine instances may use their own results. The results are read from
 // their slots without ordering constraints, and a change of the results
 // requests a re-evaluation of the model in the same time step.
