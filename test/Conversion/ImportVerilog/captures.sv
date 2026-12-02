@@ -137,3 +137,27 @@ module ClassParamNotCaptured;
     $display("%0d", c.get());
   end
 endmodule
+
+// Tasks declared in an interface capture the interface's signals, which are
+// passed from the interface port at the call site.
+// CHECK-LABEL: moore.coroutine private @set
+// CHECK-SAME: (%arg0: !moore.l8, %arg1: !moore.ref<l8>)
+// CHECK: moore.blocking_assign %arg1, %arg0
+interface IfaceTaskCaptureBus;
+  logic [7:0] data;
+  task set(input logic [7:0] value);
+    data = value;
+  endtask
+endinterface
+
+// CHECK-LABEL: moore.module private @IfaceTaskCaptureUser
+// CHECK-SAME: in %bus_data : !moore.ref<l8>
+// CHECK: moore.call_coroutine @set({{%.+}}, %bus_data)
+module IfaceTaskCaptureUser(IfaceTaskCaptureBus bus);
+  initial bus.set(42);
+endmodule
+
+module IfaceTaskCaptureTop;
+  IfaceTaskCaptureBus bus();
+  IfaceTaskCaptureUser user(bus);
+endmodule

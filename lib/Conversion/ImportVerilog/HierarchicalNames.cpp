@@ -59,8 +59,16 @@ struct InstBodyVisitor
           std::get<const slang::ast::SubroutineSymbol *>(expr.subroutine);
       auto it = context.functionCaptures.find(subroutine);
       if (it != context.functionCaptures.end())
-        for (const auto *symbol : it->second)
+        for (const auto *symbol : it->second) {
+          // The signals of interfaces captured by their tasks and functions
+          // are flattened into the instantiating module or passed through
+          // interface ports, and are not referenced hierarchically.
+          auto *body = symbol->getParentScope()->getContainingInstance();
+          if (body && body->getDefinition().definitionKind ==
+                          slang::ast::DefinitionKind::Interface)
+            continue;
           handleSymbol(*symbol);
+        }
     }
     visitDefault(expr);
   }

@@ -44,16 +44,24 @@ static bool isLocalToFunction(const ValueSymbol &var,
 /// expected to be fixed upstream in slang.
 ///
 /// See https://github.com/MikePopoloski/slang/discussions/1770
-static bool isVirtualInterfaceMemberAccess(const ValueSymbol &var) {
-  // Walk up from the variable to find the nearest enclosing InstanceBody.
-  for (const Scope *scope = var.getParentScope(); scope;
-       scope = scope->asSymbol().getParentScope()) {
-    auto *body = scope->asSymbol().as_if<InstanceBodySymbol>();
-    if (!body)
-      continue;
-    return body->getDefinition().definitionKind == DefinitionKind::Interface;
-  }
-  return false;
+///
+/// Functions and tasks declared in the interface itself access its signals
+/// directly, which are captured like the variables of a module.
+static const InstanceBodySymbol *getInstanceBody(const Symbol &symbol) {
+  for (const Scope *scope = symbol.getParentScope(); scope;
+       scope = scope->asSymbol().getParentScope())
+    if (auto *body = scope->asSymbol().as_if<InstanceBodySymbol>())
+      return body;
+  return nullptr;
+}
+
+static bool isVirtualInterfaceMemberAccess(const ValueSymbol &var,
+                                           const SubroutineSymbol &func) {
+  auto *body = getInstanceBody(var);
+  if (!body ||
+      body->getDefinition().definitionKind != DefinitionKind::Interface)
+    return false;
+  return getInstanceBody(func) != body;
 }
 
 /// Check whether `var` is a global variable. Walk up from the variable's parent
@@ -167,7 +175,7 @@ struct CaptureWalker
     // are resolved to NamedValueExpressions referencing symbols inside the
     // interface's instance body, indistinguishable from direct variable
     // references. See isVirtualInterfaceMemberAccess for details.
-    if (isVirtualInterfaceMemberAccess(var))
+    if (isVirtualInterfaceMemberAccess(var, *currentFunc))
       return;
 
     capturedVars[currentFunc].insert(&var);
