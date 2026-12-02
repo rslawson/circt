@@ -23,17 +23,14 @@ hw.module @Basic(in %a: i42, in %b: i42, in %c: i1) {
     // CHECK-NOT: cf.cond_br
     cf.cond_br %5, ^bb3(%4 : i42), ^bb4(%3 : i42)
   ^bb3(%6: i42):
-    // CHECK-NEXT: [[TMP6_COND:%.+]] = comb.and [[TMP0]], [[TMP5]]
-    // CHECK-NEXT: [[TMP6:%.+]] = comb.mux [[TMP6_COND]], [[TMP4]], [[TMP2]]
+    // CHECK-NEXT: [[TMP6:%.+]] = comb.mux [[TMP0]], [[TMP4]], [[TMP2]]
     // CHECK-NEXT: [[TMP7:%.+]] = comb.xor [[TMP1]], [[TMP6]]
     %7 = comb.xor %1, %6 : i42
     // CHECK-NOT: cf.br
     cf.br ^bb4(%7 : i42)
   ^bb4(%8: i42):
-    // CHECK-NEXT: [[TMP8A:%.+]] = hw.constant true
-    // CHECK-NEXT: [[TMP8B:%.+]] = comb.xor [[TMP5]], [[TMP8A]]
-    // CHECK-NEXT: [[TMP8C:%.+]] = comb.and [[TMP0]], [[TMP8B]]
-    // CHECK-NEXT: [[TMP8:%.+]] = comb.mux [[TMP8C]], [[TMP1]], [[TMP7]]
+    // CHECK-NEXT: [[TMP8A:%.+]] = comb.mux [[TMP5]], [[TMP7]], [[TMP1]]
+    // CHECK-NEXT: [[TMP8:%.+]] = comb.mux [[TMP0]], [[TMP8A]], [[TMP7]]
     // CHECK-NEXT: llhd.yield [[TMP8]]
     llhd.yield %8 : i42
   }
@@ -101,6 +98,29 @@ hw.module @HandleCondBranchToSameBlock(in %a: i42, in %b: i42, in %c: i1) {
     cf.cond_br %c, ^bb1(%a : i42), ^bb1(%b : i42)
   ^bb1(%0: i42):
     llhd.yield %0 : i42
+  }
+}
+
+// Values that are the same on both sides of a branch do not depend on the
+// branch condition, even if the two sides only merge again later.
+// CHECK-LABEL: @IgnoreIrrelevantDecisions
+hw.module @IgnoreIrrelevantDecisions(in %a: i42, in %b: i42, in %c: i1, in %d: i1) {
+  // CHECK-NEXT: llhd.combinational
+  llhd.combinational -> i42, i42 {
+    // CHECK-NEXT: [[TMP0:%.+]] = comb.mux %d, %a, %b
+    // CHECK-NEXT: [[TMP1:%.+]] = comb.mux %c, [[TMP0]], %b
+    // CHECK-NEXT: llhd.yield %a, [[TMP1]]
+    cf.cond_br %c, ^bb1, ^bb2
+  ^bb1:
+    cf.cond_br %d, ^bb3, ^bb4
+  ^bb2:
+    cf.br ^bb5(%a, %b : i42, i42)
+  ^bb3:
+    cf.br ^bb5(%a, %a : i42, i42)
+  ^bb4:
+    cf.br ^bb5(%a, %b : i42, i42)
+  ^bb5(%0: i42, %1: i42):
+    llhd.yield %0, %1 : i42, i42
   }
 }
 
