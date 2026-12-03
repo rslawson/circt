@@ -1470,3 +1470,38 @@ hw.module @LargeSignalCallerInstance(in %i: i10) {
   arc.coroutine.instance @LargeSignalCaller(%s, %i) sensitive [false, true] : (!llhd.ref<!hw.array<1024xi8>>, i10) -> ()
   hw.output
 }
+
+// Changes of observed elementwise signal arguments are detected element by
+// element on the states, and only while the coroutine observes the signal. The
+// signal's value is recorded when the coroutine starts observing it, rather
+// than copied in every evaluation.
+// CHECK-LABEL: arc.model @ObservedLargeSignalInstance
+// CHECK:      [[S:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!hw.array<1024xi8>>
+// CHECK:      [[MASK:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<i2>
+// CHECK-NEXT: [[PREV:%.+]] = arc.alloc_state %arg0 : (!arc.storage) -> !arc.state<!hw.array<1024xi8>>
+// CHECK-NOT:  arc.state_read [[S]] :
+// CHECK:      [[MASKVAL:%.+]] = arc.state_read [[MASK]] : <i2>
+// CHECK-NEXT: [[OBSERVED:%.+]] = comb.extract [[MASKVAL]] from 0 : (i2) -> i1
+// CHECK-NEXT: [[CHANGED:%.+]] = scf.if [[OBSERVED]] -> (i1) {
+// CHECK:        scf.for
+// CHECK:          [[CUR:%.+]] = arc.state_read_element [[S]][{{%.+}}]
+// CHECK-NEXT:     [[OLD:%.+]] = arc.state_read_element [[PREV]][{{%.+}}]
+// CHECK-NEXT:     comb.icmp ne [[CUR]], [[OLD]] : i8
+// CHECK:      } else {
+// CHECK:      }
+// CHECK:      comb.or {{%.+}}, [[CHANGED]] : i1
+// CHECK:      %resumeState, %resumePC, %results:2 = arc.coroutine.call @LargeSignalCaller
+// CHECK:      [[OBSERVES:%.+]] = comb.extract %results#0 from 0 : (i2) -> i1
+// CHECK-NEXT: scf.if [[OBSERVES]] {
+// CHECK:        scf.for
+// CHECK:          [[E:%.+]] = arc.state_read_element [[S]][[[IDX:%.+]]]
+// CHECK-NEXT:     arc.state_write_element [[PREV]][[[IDX]]] = [[E]]
+// CHECK-NOT:  arc.state_read [[S]] :
+// CHECK:      }
+hw.module @ObservedLargeSignalInstance(in %i: i10) {
+  %zero = hw.constant 0 : i8192
+  %init = hw.bitcast %zero : (i8192) -> !hw.array<1024xi8>
+  %s = llhd.sig %init : <!hw.array<1024xi8>>
+  arc.coroutine.instance @LargeSignalCaller(%s, %i) sensitive [true, false] : (!llhd.ref<!hw.array<1024xi8>>, i10) -> ()
+  hw.output
+}

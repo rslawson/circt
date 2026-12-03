@@ -133,6 +133,17 @@ Type getMaskType(Type type);
 /// Emit a check whether two values of a supported type differ.
 Value emitChanged(OpBuilder &builder, Location loc, Value lhs, Value rhs);
 
+/// Emit a check whether the contents of two states holding arrays of an
+/// elementwise type differ, comparing them element by element without reading
+/// either array as a whole.
+Value emitElementsChanged(OpBuilder &builder, Location loc, Value lhsState,
+                          Value rhsState);
+
+/// Copy the contents of a state holding an array of an elementwise type into
+/// another one, element by element without reading the array as a whole.
+void emitCopyElements(OpBuilder &builder, Location loc, Value dstState,
+                      Value srcState);
+
 /// Apply the pending bits of an elementwise signal to its value and clear
 /// them. Returns an `i1` indicating whether the value changed.
 Value emitApplyPendingElements(OpBuilder &builder, Location loc,

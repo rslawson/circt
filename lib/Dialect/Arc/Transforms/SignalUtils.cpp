@@ -465,6 +465,45 @@ Value signals::emitChanged(OpBuilder &builder, Location loc, Value lhs,
   return changed;
 }
 
+Value signals::emitElementsChanged(OpBuilder &builder, Location loc,
+                                   Value lhsState, Value rhsState) {
+  auto arrayType =
+      cast<hw::ArrayType>(cast<StateType>(lhsState.getType()).getType());
+  auto elementType = arrayType.getElementType();
+  return emitAnyElement(
+      builder, loc, arrayType.getNumElements(), {}, {},
+      [&](OpBuilder &builder, Value, Value index) -> Value {
+        auto lhs = StateReadElementOp::create(builder, loc, elementType,
+                                              lhsState, index);
+        auto rhs = StateReadElementOp::create(builder, loc, elementType,
+                                              rhsState, index);
+        return comb::ICmpOp::create(builder, loc, comb::ICmpPredicate::ne,
+                                    toBits(builder, loc, lhs),
+                                    toBits(builder, loc, rhs));
+      });
+}
+
+void signals::emitCopyElements(OpBuilder &builder, Location loc, Value dstState,
+                               Value srcState) {
+  auto arrayType =
+      cast<hw::ArrayType>(cast<StateType>(srcState.getType()).getType());
+  auto i64Type = builder.getI64Type();
+  auto numElements = arrayType.getNumElements();
+  auto indexWidth = std::max(llvm::Log2_64_Ceil(numElements), 1u);
+  auto forOp = scf::ForOp::create(
+      builder, loc, hw::ConstantOp::create(builder, loc, i64Type, 0),
+      hw::ConstantOp::create(builder, loc, i64Type, numElements),
+      hw::ConstantOp::create(builder, loc, i64Type, 1));
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(forOp.getBody()->getTerminator());
+  Value index = forOp.getInductionVar();
+  if (indexWidth < 64)
+    index = comb::ExtractOp::create(builder, loc, index, 0, indexWidth);
+  auto element = StateReadElementOp::create(
+      builder, loc, arrayType.getElementType(), srcState, index);
+  StateWriteElementOp::create(builder, loc, dstState, index, element);
+}
+
 Value signals::toBits(OpBuilder &builder, Location loc, Value value) {
   auto type = value.getType();
   if (isa<IntegerType>(type))

@@ -1928,6 +1928,10 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   SmallVector<Value> inputs;
   SmallVector<Value> callArgs;
   SmallVector<std::pair<Value, Value>> signalSnapshots;
+  // The value states of elementwise signal arguments by input index. Their
+  // changes are detected element by element on the states, rather than on a
+  // snapshot of the entire array.
+  DenseMap<unsigned, Value> elementwiseInputs;
   bool anyFailed = false;
   for (auto input : op.getArgs()) {
     if (isa<llhd::RefType>(input.getType())) {
@@ -1942,6 +1946,12 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
         continue;
       module.allocateSignalShadow(sigOp);
       auto &storage = module.getSignalStorage(sigOp);
+      if (signals::isElementwise(sigOp.getType().getNestedType())) {
+        elementwiseInputs.insert({inputs.size(), storage.value});
+        inputs.push_back(storage.value);
+        llvm::append_range(callArgs, storage.getStates());
+        continue;
+      }
       inputs.push_back(module.getSnapshot(storage.value));
       // Comparing elementwise signals after every call would copy and compare
       // the entire signal. Drives of such signals by the coroutine request a
@@ -2006,6 +2016,12 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
   // coroutine on its last run selects which arguments matter; unobserved
   // changes are ignored. The previous-value slots are updated unconditionally
   // so they always track the latest value.
+  //
+  // Elementwise signals are large arrays, which would be copied and compared
+  // as a whole in every evaluation. Their previous value is only recorded when
+  // the coroutine starts observing them, and only compared while it observes
+  // them, which detects the same changes.
+  SmallVector<std::tuple<unsigned, Value, Value>> elementwiseObserved;
   Value maskSlot;
   Value anyChange = hw::ConstantOp::create(module.builder, loc,
                                            module.builder.getI1Type(), 0);
@@ -2017,6 +2033,34 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
     for (auto [index, input] : llvm::enumerate(inputs)) {
       if (!op.getSensitivityMask()[index])
         continue;
+      if (auto it = elementwiseInputs.find(index);
+          it != elementwiseInputs.end()) {
+        auto valueState = it->second;
+        auto maskBit = comb::ExtractOp::create(module.builder, loc, mask,
+                                               static_cast<unsigned>(index),
+                                               /*bitWidth=*/1);
+        auto prevSlot = AllocStateOp::create(
+            module.allocBuilder, loc, valueState.getType(), module.storageArg);
+        elementwiseObserved.push_back(
+            {static_cast<unsigned>(index), prevSlot.getResult(), valueState});
+        auto ifOp = scf::IfOp::create(module.builder, loc,
+                                      module.builder.getI1Type(), maskBit,
+                                      /*withElseRegion=*/true);
+        {
+          OpBuilder::InsertionGuard guard(module.builder);
+          module.builder.setInsertionPointToStart(ifOp.thenBlock());
+          scf::YieldOp::create(module.builder, loc,
+                               signals::emitElementsChanged(
+                                   module.builder, loc, valueState, prevSlot));
+          module.builder.setInsertionPointToStart(ifOp.elseBlock());
+          Value unchanged = hw::ConstantOp::create(
+              module.builder, loc, module.builder.getI1Type(), 0);
+          scf::YieldOp::create(module.builder, loc, unchanged);
+        }
+        anyChange = comb::OrOp::create(module.builder, loc, anyChange,
+                                       ifOp.getResult(0));
+        continue;
+      }
       auto prevSlot = AllocStateOp::create(module.allocBuilder, loc,
                                            StateType::get(input.getType()),
                                            module.storageArg);
@@ -2079,6 +2123,18 @@ LogicalResult OpLowering::lower(CoroutineInstanceOp op) {
     StateWriteOp::create(module.builder, loc, wakeupSlot, wakeupEff);
     if (maskSlot)
       StateWriteOp::create(module.builder, loc, maskSlot, maskNew);
+
+    // Record the value of the elementwise signals the coroutine observes from
+    // now on.
+    for (auto [index, prevSlot, valueState] : elementwiseObserved) {
+      auto observes = comb::ExtractOp::create(module.builder, loc, maskNew,
+                                              index, /*bitWidth=*/1);
+      auto ifObserves = scf::IfOp::create(module.builder, loc, observes,
+                                          /*withElseRegion=*/false);
+      OpBuilder::InsertionGuard guard(module.builder);
+      module.builder.setInsertionPoint(ifObserves.thenYield());
+      signals::emitCopyElements(module.builder, loc, prevSlot, valueState);
+    }
 
     // Update the yielded values, and request a re-evaluation of the model if
     // any of them changed.
