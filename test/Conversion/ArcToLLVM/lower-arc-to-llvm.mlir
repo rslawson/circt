@@ -99,26 +99,21 @@ func.func @MemoryUpdates(%arg0: !arc.storage, %enable: i1) {
   // CHECK-NEXT:   [[FOUR:%.+]] = llvm.mlir.constant(4
   // CHECK-NEXT:   [[INBOUNDS:%.+]] = llvm.icmp "ult" [[ADDR]], [[FOUR]]
   // CHECK-NEXT:   [[GEP:%.+]] = llvm.getelementptr [[PTR]][[[ADDR]]] : (!llvm.ptr, i20) -> !llvm.ptr, i64
-  // CHECK-NEXT:   llvm.cond_br [[INBOUNDS]], [[BB_LOAD:\^.+]], [[BB_SKIP:\^.+]]
-  // CHECK-NEXT: [[BB_LOAD]]:
-  // CHECK-NEXT:   [[TMP:%.+]] = llvm.load [[GEP]] : !llvm.ptr -> i42
-  // CHECK-NEXT:   llvm.br [[BB_RESUME:\^.+]]([[TMP]] : i42)
-  // CHECK-NEXT: [[BB_SKIP]]:
-  // CHECK-NEXT:   [[TMP:%.+]] = llvm.mlir.constant
-  // CHECK-NEXT:   llvm.br [[BB_RESUME:\^.+]]([[TMP]] : i42)
-  // CHECK-NEXT: [[BB_RESUME]]([[LOADED:%.+]]: i42):
-  // CHECK:        [[ADDED:%.+]] = llvm.add [[LOADED]], [[LOADED]]
+  // CHECK-NEXT:   [[SAFE:%.+]] = llvm.select [[INBOUNDS]], [[GEP]], [[PTR]] : i1, !llvm.ptr
+  // CHECK-NEXT:   [[TMP:%.+]] = llvm.load [[SAFE]] : !llvm.ptr -> i42
+  // CHECK-NEXT:   [[ZERO:%.+]] = llvm.mlir.zero : i42
+  // CHECK-NEXT:   [[LOADED:%.+]] = llvm.select [[INBOUNDS]], [[TMP]], [[ZERO]] : i1, i42
+  // CHECK-NEXT:   [[ADDED:%.+]] = llvm.add [[LOADED]], [[LOADED]]
 
   arc.memory_write %0[%c3_i19], %2 : <4 x i42, i19>
   // CHECK-NEXT:   [[ADDR:%.+]] = llvm.zext [[THREE]] : i19 to i20
   // CHECK-NEXT:   [[FOUR:%.+]] = llvm.mlir.constant(4
   // CHECK-NEXT:   [[INBOUNDS:%.+]] = llvm.icmp "ult" [[ADDR]], [[FOUR]]
   // CHECK-NEXT:   [[GEP:%.+]] = llvm.getelementptr [[PTR]][[[ADDR]]] : (!llvm.ptr, i20) -> !llvm.ptr, i64
-  // CHECK-NEXT:   llvm.cond_br [[INBOUNDS]], [[BB_STORE:\^.+]], [[BB_RESUME:\^.+]]
-  // CHECK-NEXT: [[BB_STORE]]:
-  // CHECK-NEXT:   llvm.store [[ADDED]], [[GEP]] : i42, !llvm.ptr
-  // CHECK-NEXT:   llvm.br [[BB_RESUME]]
-  // CHECK-NEXT: [[BB_RESUME]]:
+  // CHECK-NEXT:   [[SAFE:%.+]] = llvm.select [[INBOUNDS]], [[GEP]], [[PTR]] : i1, !llvm.ptr
+  // CHECK-NEXT:   [[OLD:%.+]] = llvm.load [[SAFE]] : !llvm.ptr -> i42
+  // CHECK-NEXT:   [[NEW:%.+]] = llvm.select [[INBOUNDS]], [[ADDED]], [[OLD]] : i1, i42
+  // CHECK-NEXT:   llvm.store [[NEW]], [[SAFE]] : i42, !llvm.ptr
   return
   // CHECK-NEXT:   llvm.return
 }
@@ -565,17 +560,21 @@ func.func @UnclockedDPICall(%a: !sim.dstring) -> !sim.dstring {
 // CHECK-LABEL: llvm.func @StateElements
 // CHECK-SAME: (%[[S:.*]]: !llvm.ptr, %[[T:.*]]: !llvm.ptr, %[[I:.*]]: i3, %[[J:.*]]: i2, %[[V:.*]]: i8)
 func.func @StateElements(%s: !arc.state<!hw.array<5xi8>>, %t: !arc.state<!hw.array<4xi8>>, %i: i3, %j: i2, %v: i8) -> (i8, i8) {
-  // Indices that may be out of bounds are checked.
+  // Indices that may be out of bounds are checked. Accesses out of bounds go
+  // to the first element instead, and read zero or write the element back.
   // CHECK: %[[IDX:.*]] = llvm.zext %[[I]] : i3 to i64
   // CHECK: %[[INBOUNDS:.*]] = llvm.icmp "ult" %[[IDX]], {{.*}} : i64
   // CHECK: %[[PTR:.*]] = llvm.getelementptr %[[S]][0, %[[IDX]]] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.array<5 x i8>
-  // CHECK: llvm.cond_br %[[INBOUNDS]]
-  // CHECK: llvm.load %[[PTR]] : !llvm.ptr -> i8
-  // CHECK: llvm.mlir.zero : i8
+  // CHECK: %[[SAFE:.*]] = llvm.select %[[INBOUNDS]], %[[PTR]], %[[S]] : i1, !llvm.ptr
+  // CHECK: %[[LOAD:.*]] = llvm.load %[[SAFE]] : !llvm.ptr -> i8
+  // CHECK: %[[ZERO:.*]] = llvm.mlir.zero : i8
+  // CHECK: llvm.select %[[INBOUNDS]], %[[LOAD]], %[[ZERO]] : i1, i8
   %0 = arc.state_read_element %s[%i] : <!hw.array<5xi8>>, i3 -> i8
-  // CHECK: llvm.icmp "ult"
-  // CHECK: llvm.cond_br
-  // CHECK: llvm.store %[[V]], {{%.+}} : i8, !llvm.ptr
+  // CHECK: %[[INBOUNDS2:.*]] = llvm.icmp "ult"
+  // CHECK: %[[SAFE2:.*]] = llvm.select %[[INBOUNDS2]], {{%.+}}, %[[S]] : i1, !llvm.ptr
+  // CHECK: %[[OLD:.*]] = llvm.load %[[SAFE2]] : !llvm.ptr -> i8
+  // CHECK: %[[NEW:.*]] = llvm.select %[[INBOUNDS2]], %[[V]], %[[OLD]] : i1, i8
+  // CHECK: llvm.store %[[NEW]], %[[SAFE2]] : i8, !llvm.ptr
   arc.state_write_element %s[%i] = %v : <!hw.array<5xi8>>, i3, i8
   // Indices that cannot be out of bounds are not checked.
   // CHECK-NOT: llvm.icmp
@@ -598,11 +597,13 @@ func.func @ArrayRefStateElements(%s: !arc.state<!arc.arrayref<3x!hw.struct<a: i1
   // CHECK: %[[STRIDE:.*]] = llvm.mlir.constant(4 : i64) : i64
   // CHECK: %[[OFFSET:.*]] = llvm.mul %[[IDX]], %[[STRIDE]] : i64
   // CHECK: %[[PTR:.*]] = llvm.getelementptr %[[S]][%[[OFFSET]]] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  // CHECK: llvm.load %[[PTR]] : !llvm.ptr -> !llvm.struct<(i1, i1, i1)>
+  // CHECK: %[[SAFE:.*]] = llvm.select {{%.+}}, %[[PTR]], %[[S]] : i1, !llvm.ptr
+  // CHECK: llvm.load %[[SAFE]] : !llvm.ptr -> !llvm.struct<(i1, i1, i1)>
   %0 = arc.state_read_element %s[%i] : <!arc.arrayref<3x!hw.struct<a: i1, b: i1, c: i1>>>, i2 -> !hw.struct<a: i1, b: i1, c: i1>
   // CHECK: llvm.mul {{%.+}}, {{%.+}} : i64
   // CHECK: llvm.getelementptr %[[S]][{{%.+}}] : (!llvm.ptr, i64) -> !llvm.ptr, i8
-  // CHECK: llvm.store %[[V]], {{%.+}} : !llvm.struct<(i1, i1, i1)>, !llvm.ptr
+  // CHECK: %[[NEW:.*]] = llvm.select {{%.+}}, %[[V]], {{%.+}} : i1, !llvm.struct<(i1, i1, i1)>
+  // CHECK: llvm.store %[[NEW]], {{%.+}} : !llvm.struct<(i1, i1, i1)>, !llvm.ptr
   arc.state_write_element %s[%i] = %v : <!arc.arrayref<3x!hw.struct<a: i1, b: i1, c: i1>>>, i2, !hw.struct<a: i1, b: i1, c: i1>
   return %0 : !hw.struct<a: i1, b: i1, c: i1>
 }

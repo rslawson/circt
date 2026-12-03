@@ -210,6 +210,32 @@ static std::pair<Value, Value> prepareStateElementAccess(
   return {ptr, withinBounds};
 }
 
+// Bounds-checked accesses select a valid address instead of branching around
+// the access: lowering a branch splits the block, and the dialect conversion
+// splitting the large blocks of a model at every access takes time quadratic
+// in the size of the block.
+
+/// Load a value from `ptr` if `withinBounds` holds, and produce zero
+/// otherwise. `base` is a valid address to read instead.
+static Value loadWithinBounds(OpBuilder &builder, Location loc, Type type,
+                              Value ptr, Value base, Value withinBounds) {
+  auto safePtr = LLVM::SelectOp::create(builder, loc, withinBounds, ptr, base);
+  Value value = LLVM::LoadOp::create(builder, loc, type, safePtr);
+  Value zero = LLVM::ZeroOp::create(builder, loc, type);
+  return LLVM::SelectOp::create(builder, loc, withinBounds, value, zero);
+}
+
+/// Store a value to `ptr` if `withinBounds` holds. Otherwise store the value
+/// at `base`, a valid address, back to it.
+static void storeWithinBounds(OpBuilder &builder, Location loc, Value value,
+                              Value ptr, Value base, Value withinBounds) {
+  auto safePtr = LLVM::SelectOp::create(builder, loc, withinBounds, ptr, base);
+  Value oldValue = LLVM::LoadOp::create(builder, loc, value.getType(), safePtr);
+  Value newValue =
+      LLVM::SelectOp::create(builder, loc, withinBounds, value, oldValue);
+  LLVM::StoreOp::create(builder, loc, newValue, safePtr);
+}
+
 namespace {
 struct StateReadElementOpLowering
     : public OpConversionPattern<arc::StateReadElementOp> {
@@ -228,16 +254,8 @@ struct StateReadElementOpLowering
     }
     // Only read the element if the index is within bounds, otherwise produce
     // a zero value.
-    rewriter.replaceOpWithNewOp<scf::IfOp>(
-        op, withinBounds,
-        [&](auto &builder, auto loc) {
-          Value loadOp = LLVM::LoadOp::create(builder, loc, type, ptr);
-          scf::YieldOp::create(builder, loc, loadOp);
-        },
-        [&](auto &builder, auto loc) {
-          Value zeroValue = LLVM::ZeroOp::create(builder, loc, type);
-          scf::YieldOp::create(builder, loc, zeroValue);
-        });
+    rewriter.replaceOp(op, loadWithinBounds(rewriter, op.getLoc(), type, ptr,
+                                            adaptor.getState(), withinBounds));
     return success();
   }
 };
@@ -257,11 +275,9 @@ struct StateWriteElementOpLowering
       return success();
     }
     // Only write the element if the index is within bounds.
-    rewriter.replaceOpWithNewOp<scf::IfOp>(
-        op, withinBounds, [&](auto &builder, auto loc) {
-          LLVM::StoreOp::create(builder, loc, adaptor.getValue(), ptr);
-          scf::YieldOp::create(builder, loc);
-        });
+    storeWithinBounds(rewriter, op.getLoc(), adaptor.getValue(), ptr,
+                      adaptor.getState(), withinBounds);
+    rewriter.eraseOp(op);
     return success();
   }
 };
@@ -448,18 +464,9 @@ struct MemoryReadOpLowering : public OpConversionPattern<arc::MemoryReadOp> {
 
     // Only attempt to read the memory if the address is within bounds,
     // otherwise produce a zero value.
-    rewriter.replaceOpWithNewOp<scf::IfOp>(
-        op, access.withinBounds,
-        [&](auto &builder, auto loc) {
-          Value loadOp = LLVM::LoadOp::create(
-              builder, loc, memoryType.getWordType(), access.ptr);
-          scf::YieldOp::create(builder, loc, loadOp);
-        },
-        [&](auto &builder, auto loc) {
-          Value zeroValue = LLVM::ConstantOp::create(
-              builder, loc, type, builder.getIntegerAttr(type, 0));
-          scf::YieldOp::create(builder, loc, zeroValue);
-        });
+    rewriter.replaceOp(op, loadWithinBounds(rewriter, op.getLoc(), type,
+                                            access.ptr, adaptor.getMemory(),
+                                            access.withinBounds));
     return success();
   }
 };
@@ -472,14 +479,10 @@ struct MemoryWriteOpLowering : public OpConversionPattern<arc::MemoryWriteOp> {
     auto access = prepareMemoryAccess(
         op.getLoc(), adaptor.getMemory(), adaptor.getAddress(),
         cast<MemoryType>(op.getMemory().getType()), rewriter);
-    auto enable = access.withinBounds;
-
     // Only attempt to write the memory if the address is within bounds.
-    rewriter.replaceOpWithNewOp<scf::IfOp>(
-        op, enable, [&](auto &builder, auto loc) {
-          LLVM::StoreOp::create(builder, loc, adaptor.getData(), access.ptr);
-          scf::YieldOp::create(builder, loc);
-        });
+    storeWithinBounds(rewriter, op.getLoc(), adaptor.getData(), access.ptr,
+                      adaptor.getMemory(), access.withinBounds);
+    rewriter.eraseOp(op);
     return success();
   }
 };
