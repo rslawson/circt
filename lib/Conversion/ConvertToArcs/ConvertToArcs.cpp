@@ -205,12 +205,12 @@ struct Converter {
   /// A post-order traversal of the operations in the current module.
   SmallVector<Operation *> postOrder;
 
-  /// The set of arc-breaking ops an operation in the current module
-  /// contributes to, represented as a bit mask.
-  MapVector<Operation *, APInt> faninMasks;
+  /// The group of each operation in `postOrder`. Operations are in the same
+  /// group if they contribute to the same set of arc-breaking ops.
+  DenseMap<Operation *, uint64_t> faninGroupIds;
 
-  /// The sets of operations that contribute to the same arc-breaking ops.
-  MapVector<APInt, DenseSet<Operation *>> faninMaskGroups;
+  /// The operations of each group, in post-order.
+  MapVector<uint64_t, SmallVector<Operation *>> faninGroups;
 
   /// The operations on a combinational loop found by `analyzeFanIn`, ordered
   /// from users to the operations defining their operands.
@@ -298,8 +298,8 @@ LogicalResult Converter::runOnModule(HWModuleOp module) {
                           << arcBreakers.size() << " breakers)\n");
 
   // For each operation, figure out the set of breaker ops it contributes to,
-  // in the form of a bit mask. Then group operations together that contribute
-  // to the same set of breaker ops.
+  // and group operations together that contribute to the same set of breaker
+  // ops.
   //
   // A loop may only exist at the level of entire values, while no bit of a
   // value depends on itself; for example, if the bits of a concatenation are
@@ -345,14 +345,9 @@ LogicalResult Converter::analyzeFanIn() {
     worklist.emplace_back(op, seenOperands.getArrayRef());
   };
 
-  // Seed the worklist and fanin masks with the arc breaking operations.
-  faninMasks.clear();
-  for (auto *op : arcBreakers) {
-    unsigned index = arcBreakerIndices.lookup(op);
-    auto mask = APInt::getOneBitSet(arcBreakers.size(), index);
-    faninMasks[op] = mask;
+  // Seed the worklist with the arc breaking operations.
+  for (auto *op : arcBreakers)
     addToWorklist(op);
-  }
 
   // Establish a post-order among the operations.
   DenseSet<Operation *> seen;
@@ -389,32 +384,68 @@ LogicalResult Converter::analyzeFanIn() {
   }
   LLVM_DEBUG(llvm::dbgs() << "- Sorted " << postOrder.size() << " ops\n");
 
-  // Compute fanin masks in reverse post-order, which will compute the mask
-  // for an operation's uses before it computes it for the operation itself.
-  // This allows us to compute the set of arc breakers an operation
-  // contributes to in one pass.
-  for (auto *op : llvm::reverse(postOrder)) {
-    auto mask = APInt::getZero(arcBreakers.size());
-    for (auto *user : op->getUsers()) {
-      while (user->getParentOp() != op->getParentOp())
-        user = user->getParentOp();
-      auto *it = faninMasks.find(user);
-      if (it != faninMasks.end())
-        mask |= it->second;
-    }
+  // Determine the operations in `postOrder` whose results an operation uses,
+  // directly or within its regions.
+  DenseMap<Operation *, unsigned> opIndices;
+  for (auto [index, op] : llvm::enumerate(postOrder))
+    opIndices.insert({op, index});
+  auto collectInputOps = [&](Operation *op, SmallVectorImpl<unsigned> &ops) {
+    seenOperands.clear();
+    for (auto operand : op->getOperands())
+      seenOperands.insert(operand);
+    mlir::getUsedValuesDefinedAbove(op->getRegions(), seenOperands);
+    for (auto operand : seenOperands)
+      if (auto it = opIndices.find(operand.getDefiningOp());
+          it != opIndices.end())
+        ops.push_back(it->second);
+  };
+  SmallVector<SmallVector<unsigned, 2>> inputOps(postOrder.size());
+  for (auto [index, op] : llvm::enumerate(postOrder))
+    collectInputOps(op, inputOps[index]);
 
-    auto duplicateOp = faninMasks.insert({op, mask});
-    (void)duplicateOp;
-    assert(duplicateOp.second && "duplicate op in order");
+  // Partition the operations by the set of arc breakers they contribute to.
+  // All operations start out in the same group. For each breaker, the
+  // operations in its fan-in move to a new group for each group they are in,
+  // which splits the groups into the operations that contribute to the
+  // breaker and the ones that do not. Storing the sets themselves, for example
+  // as bit masks, would take memory proportional to the number of operations
+  // times the number of breakers, which is prohibitive for large modules.
+  SmallVector<uint64_t> groupIds(postOrder.size(), 0);
+  SmallVector<unsigned> visitedEpochs(postOrder.size(), 0);
+  DenseMap<uint64_t, uint64_t> splitGroupIds;
+  SmallVector<unsigned> fanIn;
+  uint64_t nextGroupId = 1;
+  unsigned epoch = 0;
+  for (auto *breaker : arcBreakers) {
+    ++epoch;
+    splitGroupIds.clear();
+    collectInputOps(breaker, fanIn);
+    while (!fanIn.empty()) {
+      auto index = fanIn.pop_back_val();
+      if (visitedEpochs[index] == epoch)
+        continue;
+      visitedEpochs[index] = epoch;
+      auto [it, inserted] =
+          splitGroupIds.insert({groupIds[index], nextGroupId});
+      if (inserted)
+        ++nextGroupId;
+      groupIds[index] = it->second;
+      fanIn.append(inputOps[index]);
+    }
   }
 
-  // Group the operations by their fan-in mask.
-  faninMaskGroups.clear();
-  for (auto [op, mask] : faninMasks)
-    if (!isArcBreakingOp(op) && !isa<hw::OutputOp>(op))
-      faninMaskGroups[mask].insert(op);
-  LLVM_DEBUG(llvm::dbgs() << "- Found " << faninMaskGroups.size()
-                          << " fanin mask groups\n");
+  // Collect the operations of each group in post-order. Order the groups by
+  // their first operation in reverse post-order.
+  faninGroupIds.clear();
+  faninGroups.clear();
+  for (auto groupId : llvm::reverse(groupIds))
+    faninGroups[groupId];
+  for (auto [op, groupId] : llvm::zip(postOrder, groupIds)) {
+    faninGroups[groupId].push_back(op);
+    faninGroupIds.insert({op, groupId});
+  }
+  LLVM_DEBUG(llvm::dbgs() << "- Found " << faninGroups.size()
+                          << " fanin groups\n");
 
   return success();
 }
@@ -506,8 +537,11 @@ void Converter::extractArcs(HWModuleOp module) {
   SmallVector<std::pair<OpOperand *, unsigned>> externalUses;
 
   arcUses.clear();
-  for (auto &group : faninMaskGroups) {
-    auto &opSet = group.second;
+  for (auto &[groupId, groupOps] : faninGroups) {
+    auto inGroup = [&, groupId = groupId](Operation *op) {
+      auto it = faninGroupIds.find(op);
+      return it != faninGroupIds.end() && it->second == groupId;
+    };
     OpBuilder builder(module);
 
     auto block = std::make_unique<Block>();
@@ -520,15 +554,12 @@ void Converter::extractArcs(HWModuleOp module) {
     externalUses.clear();
 
     Operation *lastOp = nullptr;
-    // TODO: Remove the elements from the post order as we go.
-    for (auto *op : postOrder) {
-      if (!opSet.contains(op))
-        continue;
+    for (auto *op : groupOps) {
       lastOp = op;
       op->remove();
       builder.insert(op);
       for (auto &operand : op->getOpOperands()) {
-        if (opSet.contains(operand.get().getDefiningOp()))
+        if (inGroup(operand.get().getDefiningOp()))
           continue;
         auto &mapped = valueMapping[operand.get()];
         if (!mapped) {
@@ -542,7 +573,7 @@ void Converter::extractArcs(HWModuleOp module) {
       for (auto result : op->getResults()) {
         bool anyExternal = false;
         for (auto &use : result.getUses()) {
-          if (!opSet.contains(use.getOwner())) {
+          if (!inGroup(use.getOwner())) {
             anyExternal = true;
             externalUses.push_back({&use, outputs.size()});
           }
