@@ -58,13 +58,38 @@ struct PortLowering {
 
 /// Get the name of an instance for use in hierarchical names. Instances in
 /// arrays of instances have no name of their own, and are named after the
-/// array and their indices in it, such as `arr_1_2`.
+/// array and their indices in it, such as `arr_1_2`. Instances in generate
+/// blocks are prefixed with the names of the blocks, like the names of the
+/// instance ops, such as `gen_1.inst`.
 inline std::string getInstancePathName(const slang::ast::InstanceSymbol &inst) {
-  if (!inst.name.empty() || inst.arrayPath.empty())
-    return std::string(inst.name);
-  std::string name(inst.getArrayName());
-  for (auto index : inst.arrayPath)
-    name += "_" + std::to_string(index);
+  std::string name;
+  if (!inst.name.empty() || inst.arrayPath.empty()) {
+    name = inst.name;
+  } else {
+    name = inst.getArrayName();
+    for (auto index : inst.arrayPath)
+      name += "_" + std::to_string(index);
+  }
+  for (const auto *scope = inst.getParentScope(); scope;) {
+    const auto &symbol = scope->asSymbol();
+    const auto *block = symbol.as_if<slang::ast::GenerateBlockSymbol>();
+    if (!block)
+      break;
+    const auto &parentSymbol = block->getParentScope()->asSymbol();
+    if (const auto *parent =
+            parentSymbol.as_if<slang::ast::GenerateBlockArraySymbol>()) {
+      std::string index = block->arrayIndex
+                              ? block->arrayIndex->toString()
+                              : std::to_string(block->constructIndex);
+      if (!block->name.empty())
+        name = std::string(block->getExternalName()) + "." + name;
+      name = std::string(parent->getExternalName()) + "_" + index + "." + name;
+      scope = parent->getParentScope();
+    } else {
+      name = std::string(block->getExternalName()) + "." + name;
+      scope = block->getParentScope();
+    }
+  }
   return name;
 }
 

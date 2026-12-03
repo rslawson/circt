@@ -74,6 +74,28 @@ static void collectInstanceArrayElements(
   }
 }
 
+/// Collect the instances in a scope, including the instances in arrays of
+/// instances and in instantiated generate blocks.
+static void collectScopeInstances(
+    const slang::ast::Scope &scope,
+    SmallVectorImpl<const slang::ast::InstanceSymbol *> &insts) {
+  for (auto &member : scope.members()) {
+    if (auto *inst = member.as_if<slang::ast::InstanceSymbol>())
+      insts.push_back(inst);
+    else if (auto *array = member.as_if<slang::ast::InstanceArraySymbol>())
+      collectInstanceArrayElements(*array, insts);
+    else if (auto *block = member.as_if<slang::ast::GenerateBlockSymbol>()) {
+      if (!block->isUninstantiated)
+        collectScopeInstances(*block, insts);
+    } else if (auto *blocks =
+                   member.as_if<slang::ast::GenerateBlockArraySymbol>()) {
+      for (auto *entry : blocks->entries)
+        if (!entry->isUninstantiated)
+          collectScopeInstances(*entry, insts);
+    }
+  }
+}
+
 static void guessNamespacePrefix(const slang::ast::Symbol &symbol,
                                  SmallString<64> &prefix) {
   if (symbol.kind != slang::ast::SymbolKind::Package)
@@ -2138,28 +2160,26 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     // strip the leading instance name and use the instance-keyed map.
     if (!hierValue) {
       auto name = hierPath.hierName.getValue();
-      if (auto dot = name.find("."); dot != llvm::StringRef::npos) {
-        auto innerName = builder.getStringAttr(name.drop_front(dot + 1));
+      if (name.contains('.')) {
         SmallVector<const slang::ast::InstanceSymbol *> insts;
-        for (auto &member : module->members()) {
-          if (auto *inst = member.as_if<slang::ast::InstanceSymbol>())
-            insts.push_back(inst);
-          else if (auto *array =
-                       member.as_if<slang::ast::InstanceArraySymbol>())
-            collectInstanceArrayElements(*array, insts);
-        }
-        for (auto *inst : insts)
-          if (getInstancePathName(*inst) == name.take_front(dot)) {
-            hierValue = hierValueSymbols.lookup({inst, innerName});
-            // Interface instances are expanded into this module, such that
-            // their members are values in this module.
-            if (auto *lowering = interfaceInstances.lookup(inst)) {
-              auto it = lowering->expandedMembersByName.find(innerName);
-              if (it != lowering->expandedMembersByName.end())
-                hierValue = it->second;
-            }
-            break;
+        collectScopeInstances(*module, insts);
+        for (auto *inst : insts) {
+          auto instName = getInstancePathName(*inst);
+          if (!name.starts_with(instName) || name.size() <= instName.size() ||
+              name[instName.size()] != '.')
+            continue;
+          auto innerName =
+              builder.getStringAttr(name.drop_front(instName.size() + 1));
+          hierValue = hierValueSymbols.lookup({inst, innerName});
+          // Interface instances are expanded into this module, such that
+          // their members are values in this module.
+          if (auto *lowering = interfaceInstances.lookup(inst)) {
+            auto it = lowering->expandedMembersByName.find(innerName);
+            if (it != lowering->expandedMembersByName.end())
+              hierValue = it->second;
           }
+          break;
+        }
       } else if (auto *sym =
                      module->find(std::string_view(name.data(), name.size()))) {
         // A dot-free path names a symbol declared directly in this module.

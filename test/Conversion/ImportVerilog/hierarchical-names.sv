@@ -157,3 +157,30 @@ endmodule
 module HierCallChild(input logic clk);
   always @(posedge clk) HierCallTop.mon.fail();
 endmodule
+
+// References to variables in instances in generate blocks are distinguished by
+// the names of the blocks.
+// CHECK-LABEL: moore.module @GenRefTop(
+// CHECK: moore.instance "mid" @GenRefMid() -> (gen_0.leaf.v: !moore.ref<l8>, gen_1.leaf.v: !moore.ref<l8>, named.leaf.v: !moore.ref<l8>)
+// CHECK-LABEL: moore.module private @GenRefMid(
+// CHECK-SAME: out gen_0.leaf.v : !moore.ref<l8>, out gen_1.leaf.v : !moore.ref<l8>, out named.leaf.v : !moore.ref<l8>
+// CHECK: moore.instance "gen_0.leaf" @GenRefLeaf()
+// CHECK: moore.instance "gen_1.leaf" @GenRefLeaf_0()
+// CHECK: moore.instance "named.leaf" @GenRefLeaf_1()
+module GenRefTop(output logic [7:0] a, b, c);
+  GenRefMid mid();
+  assign a = mid.gen[0].leaf.v;
+  assign b = mid.gen[1].leaf.v;
+  assign c = mid.named.leaf.v;
+endmodule
+module GenRefMid;
+  for (genvar i = 0; i < 2; i++) begin : gen
+    GenRefLeaf #(i) leaf();
+  end
+  if (1) begin : named
+    GenRefLeaf #(2) leaf();
+  end
+endmodule
+module GenRefLeaf #(parameter int P = 0);
+  logic [7:0] v = P;
+endmodule
