@@ -5146,30 +5146,25 @@ module ExpandsIface;
   IfaceVars bus();
 endmodule
 
-// Test B: Interface port with modport flattens to output ports.
+// Test B: Interface port with modport flattens output members to ref-typed
+// input ports. The modport does not drive the members by itself.
 interface IfaceModport;
   logic [7:0] data;
   logic valid;
   modport master(output data, output valid);
 endinterface
 
-// CHECK-LABEL: moore.module private @HasModport(out bus_data : !moore.l8, out bus_valid : !moore.l1) {
-// CHECK:         %bus_data = moore.variable : <l8>
-// CHECK:         %bus_valid = moore.variable : <l1>
-// CHECK:         [[D:%.+]] = moore.read %bus_data : ref<l8>
-// CHECK:         [[V:%.+]] = moore.read %bus_valid : ref<l1>
-// CHECK:         moore.output [[D]], [[V]] : !moore.l8, !moore.l1
-// CHECK:       }
+// CHECK-LABEL: moore.module private @HasModport(in %bus_data : !moore.ref<l8>, in %bus_valid : !moore.ref<l1>) {
+// CHECK-NEXT:    moore.output
+// CHECK-NEXT:  }
 module HasModport(IfaceModport.master bus);
 endmodule
 
 // CHECK-LABEL: moore.module @TopModport() {
 // CHECK:         %ifc_data = moore.variable : <l8>
 // CHECK:         %ifc_valid = moore.variable : <l1>
-// CHECK:         %sub.bus_data, %sub.bus_valid = moore.instance "sub" @HasModport() -> (bus_data: !moore.l8, bus_valid: !moore.l1)
-// CHECK:         moore.assign %ifc_data, %sub.bus_data : ref<l8>
-// CHECK:         moore.assign %ifc_valid, %sub.bus_valid : ref<l1>
-// CHECK:         moore.output
+// CHECK:         moore.instance "sub" @HasModport(bus_data: %ifc_data: !moore.ref<l8>, bus_valid: %ifc_valid: !moore.ref<l1>) -> ()
+// CHECK-NEXT:    moore.output
 // CHECK:       }
 module TopModport;
   IfaceModport ifc();
@@ -5225,20 +5220,18 @@ interface IfaceB;
   modport rcv(input y);
 endinterface
 
-// CHECK-LABEL: moore.module private @MultiIfacePorts(out a_x : !moore.l8, in %b_y : !moore.l1) {
-// CHECK:         %a_x = moore.variable : <l8>
-// CHECK:         [[RX:%.+]] = moore.read %a_x : ref<l8>
-// CHECK:         moore.output [[RX]] : !moore.l8
-// CHECK:       }
+// CHECK-LABEL: moore.module private @MultiIfacePorts(in %a_x : !moore.ref<l8>, in %b_y : !moore.l1) {
+// CHECK-NEXT:    moore.output
+// CHECK-NEXT:  }
 module MultiIfacePorts(IfaceA.drv a, IfaceB.rcv b);
 endmodule
 
 // CHECK-LABEL: moore.module @TopMultiIface() {
 // CHECK:         %ia_x = moore.variable : <l8>
 // CHECK:         %ib_y = moore.variable : <l1>
-// CHECK:         %dut.a_x = moore.instance "dut" @MultiIfacePorts(b_y: [[BY:%.+]]: !moore.l1) -> (a_x: !moore.l8)
-// CHECK:         moore.assign %ia_x, %dut.a_x : ref<l8>
-// CHECK:         moore.output
+// CHECK:         [[BY:%.+]] = moore.read %ib_y : ref<l1>
+// CHECK:         moore.instance "dut" @MultiIfacePorts(a_x: %ia_x: !moore.ref<l8>, b_y: [[BY]]: !moore.l1) -> ()
+// CHECK-NEXT:    moore.output
 // CHECK:       }
 module TopMultiIface;
   IfaceA ia();
@@ -5260,17 +5253,9 @@ module TwoInstances;
 endmodule
 
 // Test G: Two ports of the same interface type on one module.
-// CHECK-LABEL: moore.module private @TwoPortsSameType(out a_data : !moore.l8, out a_valid : !moore.l1, out b_data : !moore.l8, out b_valid : !moore.l1) {
-// CHECK:         %a_data = moore.variable : <l8>
-// CHECK:         %a_valid = moore.variable : <l1>
-// CHECK:         %b_data = moore.variable : <l8>
-// CHECK:         %b_valid = moore.variable : <l1>
-// CHECK:         [[AD:%.+]] = moore.read %a_data : ref<l8>
-// CHECK:         [[AV:%.+]] = moore.read %a_valid : ref<l1>
-// CHECK:         [[BD:%.+]] = moore.read %b_data : ref<l8>
-// CHECK:         [[BV:%.+]] = moore.read %b_valid : ref<l1>
-// CHECK:         moore.output [[AD]], [[AV]], [[BD]], [[BV]] : !moore.l8, !moore.l1, !moore.l8, !moore.l1
-// CHECK:       }
+// CHECK-LABEL: moore.module private @TwoPortsSameType(in %a_data : !moore.ref<l8>, in %a_valid : !moore.ref<l1>, in %b_data : !moore.ref<l8>, in %b_valid : !moore.ref<l1>) {
+// CHECK-NEXT:    moore.output
+// CHECK-NEXT:  }
 module TwoPortsSameType(IfaceModport.master a, IfaceModport.master b);
 endmodule
 
@@ -5280,12 +5265,8 @@ endmodule
 // CHECK:         %i1_valid = moore.variable : <l1>
 // CHECK:         %i2_data = moore.variable : <l8>
 // CHECK:         %i2_valid = moore.variable : <l1>
-// CHECK:         %dut.a_data, %dut.a_valid, %dut.b_data, %dut.b_valid = moore.instance "dut" @TwoPortsSameType() -> (a_data: !moore.l8, a_valid: !moore.l1, b_data: !moore.l8, b_valid: !moore.l1)
-// CHECK:         moore.assign %i1_data, %dut.a_data : ref<l8>
-// CHECK:         moore.assign %i1_valid, %dut.a_valid : ref<l1>
-// CHECK:         moore.assign %i2_data, %dut.b_data : ref<l8>
-// CHECK:         moore.assign %i2_valid, %dut.b_valid : ref<l1>
-// CHECK:         moore.output
+// CHECK:         moore.instance "dut" @TwoPortsSameType(a_data: %i1_data: !moore.ref<l8>, a_valid: %i1_valid: !moore.ref<l1>, b_data: %i2_data: !moore.ref<l8>, b_valid: %i2_valid: !moore.ref<l1>) -> ()
+// CHECK-NEXT:    moore.output
 // CHECK:       }
 module TopTwoPorts;
   IfaceModport i1();

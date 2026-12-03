@@ -71,7 +71,6 @@ inline std::string getInstancePathName(const slang::ast::InstanceSymbol &inst) {
 /// Lowering information for a single signal flattened from an interface port.
 struct FlattenedIfacePort {
   StringAttr name;
-  hw::ModulePort::Direction direction;
   mlir::Type type;
   Location loc;
   BlockArgument arg;
@@ -91,9 +90,8 @@ struct FlattenedIfacePort {
   /// For ports of arrays of interfaces, the position of the connected
   /// interface instance among the leaf elements of the array.
   std::optional<unsigned> arrayIndex;
-  /// Slot index in the module signature; see `PortLowering::outputIdx`.
-  std::optional<unsigned> outputIdx;
-  std::optional<unsigned> inputIdx;
+  /// Slot index among the module's inputs; see `PortLowering::inputIdx`.
+  unsigned inputIdx;
 };
 
 /// Lowering information for an expanded interface instance. Maps each interface

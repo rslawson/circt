@@ -15,8 +15,9 @@ interface IfaceModportBody;
   modport mp (input x, output y);
 endinterface
 
-// CHECK-LABEL: moore.module private @ModportBodyUse(in %bus_x : !moore.l8, out bus_y : !moore.l8) {
-// CHECK:         moore.output %bus_x : !moore.l8
+// CHECK-LABEL: moore.module private @ModportBodyUse(in %bus_x : !moore.l8, in %bus_y : !moore.ref<l8>) {
+// CHECK:         moore.assign %bus_y, %bus_x : ref<l8>
+// CHECK:         moore.output
 // CHECK:       }
 module ModportBodyUse(IfaceModportBody.mp bus);
   assign bus.y = bus.x;
@@ -24,9 +25,9 @@ endmodule
 
 // CHECK-LABEL: moore.module @TopModportBodyUse() {
 // CHECK:         %ifc_x = moore.variable : <l8>
-// CHECK:         %ifc_y = moore.assigned_variable %dut.bus_y : l8
+// CHECK:         %ifc_y = moore.variable : <l8>
 // CHECK:         [[X:%.+]] = moore.read %ifc_x : ref<l8>
-// CHECK:         %dut.bus_y = moore.instance "dut" @ModportBodyUse(bus_x: [[X]]: !moore.l8) -> (bus_y: !moore.l8)
+// CHECK:         moore.instance "dut" @ModportBodyUse(bus_x: [[X]]: !moore.l8, bus_y: %ifc_y: !moore.ref<l8>) -> ()
 // CHECK:         moore.output
 // CHECK:       }
 module TopModportBodyUse;

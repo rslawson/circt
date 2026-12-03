@@ -884,15 +884,11 @@ struct ModuleVisitor : public BaseVisitor {
             << "unresolved interface port signal `" << fp.name << "`";
         return failure();
       }
-      if (fp.direction == hw::ModulePort::Output) {
-        outputValues[*fp.outputIdx] = val;
-      } else {
-        // For input ports, if the value is a ref (from VariableOp/NetOp),
-        // read it to get the rvalue, unless the port itself expects a ref.
-        if (isa<moore::RefType>(val.getType()) && !isa<moore::RefType>(fp.type))
-          val = moore::ReadOp::create(builder, loc, val);
-        inputValues[*fp.inputIdx] = val;
-      }
+      // If the value is a ref (from VariableOp/NetOp), read it to get the
+      // rvalue, unless the port itself expects a ref.
+      if (isa<moore::RefType>(val.getType()) && !isa<moore::RefType>(fp.type))
+        val = moore::ReadOp::create(builder, loc, val);
+      inputValues[fp.inputIdx] = val;
     }
 
     // Insert conversions for input ports. Unfilled slots (e.g. unresolved
@@ -1813,25 +1809,17 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
             return failure();
           auto name =
               builder.getStringAttr(Twine(portPrefix) + StringRef(mpp->name));
-          BlockArgument arg;
-          hw::ModulePort::Direction dir;
-          std::optional<unsigned> ifaceOutputIdx;
-          std::optional<unsigned> ifaceInputIdx;
-          if (mpp->direction == ArgumentDirection::Out) {
-            dir = hw::ModulePort::Output;
-            modulePorts.push_back({name, type, dir});
-            ifaceOutputIdx = outputIdx++;
-          } else {
-            dir = hw::ModulePort::Input;
-            if (mpp->direction != ArgumentDirection::In)
-              type = moore::RefType::get(cast<moore::UnpackedType>(type));
-            modulePorts.push_back({name, type, dir});
-            arg = block->addArgument(type, portLoc);
-            ifaceInputIdx = inputIdx++;
-          }
-          lowering.ifacePorts.push_back(
-              {name, dir, type, portLoc, arg, &ifacePort, mpp->internalSymbol,
-               ifaceInst, mpp, arrayIndex, ifaceOutputIdx, ifaceInputIdx});
+          // Interface members are accessed by reference. Lower all but input
+          // members to a reference port: an output in a modport only permits
+          // the module to drive the member. Lowering it to an output port
+          // would add a driver even if the module never assigns the member.
+          if (mpp->direction != ArgumentDirection::In)
+            type = moore::RefType::get(cast<moore::UnpackedType>(type));
+          modulePorts.push_back({name, type, hw::ModulePort::Input});
+          auto arg = block->addArgument(type, portLoc);
+          lowering.ifacePorts.push_back({name, type, portLoc, arg, &ifacePort,
+                                         mpp->internalSymbol, ifaceInst, mpp,
+                                         arrayIndex, inputIdx++});
         }
         return success();
       }
@@ -1864,10 +1852,9 @@ Context::convertModuleHeader(const slang::ast::InstanceBodySymbol *module) {
         auto refType = moore::RefType::get(cast<moore::UnpackedType>(type));
         modulePorts.push_back({name, refType, hw::ModulePort::Input});
         auto arg = block->addArgument(refType, portLoc);
-        lowering.ifacePorts.push_back({name, hw::ModulePort::Input, refType,
-                                       portLoc, arg, &ifacePort, bodySym,
-                                       ifaceInst, nullptr, arrayIndex,
-                                       std::nullopt, inputIdx++});
+        lowering.ifacePorts.push_back({name, refType, portLoc, arg, &ifacePort,
+                                       bodySym, ifaceInst, nullptr, arrayIndex,
+                                       inputIdx++});
       }
       return success();
     };
@@ -2053,18 +2040,7 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     if (!valueSym)
       continue;
 
-    Value portValue;
-    if (fp.direction == hw::ModulePort::Output) {
-      // Output interface ports are not referenceable within the module body.
-      // Create internal variables for them and return their value through the
-      // module terminator.
-      portValue = moore::VariableOp::create(
-          builder, fp.loc,
-          moore::RefType::get(cast<moore::UnpackedType>(fp.type)), fp.name,
-          Value());
-    } else {
-      portValue = fp.arg;
-    }
+    Value portValue = fp.arg;
     valueSymbols.insert(valueSym, portValue);
     // Slang resolves in-body accesses (e.g. `bus.r`) through the
     // ModportPortSymbol rather than the interface body's variable. Register
@@ -2145,22 +2121,6 @@ Context::convertModuleBody(const slang::ast::InstanceBodySymbol *module) {
     if (port.ast.direction != slang::ast::ArgumentDirection::In)
       portArg = moore::ReadOp::create(builder, port.loc, port.arg);
     moore::ContinuousAssignOp::create(builder, port.loc, value, portArg);
-  }
-
-  // Collect output values for flattened interface ports. The internal
-  // references are set up before lowering the module body.
-  for (auto &fp : lowering.ifacePorts) {
-    if (fp.direction != hw::ModulePort::Output)
-      continue;
-    auto *valueSym =
-        fp.bodySym ? fp.bodySym->as_if<slang::ast::ValueSymbol>() : nullptr;
-    if (!valueSym)
-      continue;
-    Value ref = valueSymbols.lookup(valueSym);
-    if (!ref)
-      continue;
-    outputs[*fp.outputIdx] =
-        moore::ReadOp::create(builder, fp.loc, ref).getResult();
   }
 
   // Ensure the number of operands of this module's terminator and the number of

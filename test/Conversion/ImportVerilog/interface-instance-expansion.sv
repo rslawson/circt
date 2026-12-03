@@ -161,7 +161,7 @@ interface arr_if;
 endinterface
 
 // CHECK-LABEL: moore.module private @ArrIfProducer(
-// CHECK-SAME: out ports_0_data : !moore.l8, out ports_1_data : !moore.l8
+// CHECK-SAME: in %ports_0_data : !moore.ref<l8>, in %ports_1_data : !moore.ref<l8>
 module ArrIfProducer(arr_if.src ports [2]);
   assign ports[0].data = 8'h10;
   assign ports[1].data = 8'h11;
@@ -176,10 +176,12 @@ endmodule
 
 // CHECK-LABEL: moore.module @ArrIfTop(
 module ArrIfTop(output logic [7:0] sum);
-  // CHECK: %buses_0_data = moore.assigned_variable %p.ports_0_data : l8
-  // CHECK: %buses_1_data = moore.assigned_variable %p.ports_1_data : l8
-  // CHECK: %p.ports_0_data, %p.ports_1_data = moore.instance "p" @ArrIfProducer()
-  // CHECK: moore.instance "c" @ArrIfConsumer(ports_0_data: %buses_0_data: !moore.l8, ports_1_data: %buses_1_data: !moore.l8)
+  // CHECK: %buses_0_data = moore.variable : <l8>
+  // CHECK: %buses_1_data = moore.variable : <l8>
+  // CHECK: moore.instance "p" @ArrIfProducer(ports_0_data: %buses_0_data: !moore.ref<l8>, ports_1_data: %buses_1_data: !moore.ref<l8>)
+  // CHECK: [[DATA0:%.+]] = moore.read %buses_0_data
+  // CHECK: [[DATA1:%.+]] = moore.read %buses_1_data
+  // CHECK: moore.instance "c" @ArrIfConsumer(ports_0_data: [[DATA0]]: !moore.l8, ports_1_data: [[DATA1]]: !moore.l8)
   arr_if buses [2] ();
   ArrIfProducer p(.ports(buses));
   ArrIfConsumer c(.ports(buses), .sum(sum));
@@ -202,4 +204,30 @@ module InterfaceInitializers(input logic clk, output int y,
   init_if i(clk);
   assign y = i.count;
   assign z = i.w;
+endmodule
+
+// A modport output does not drive the interface member by itself. The member
+// is passed by reference, and is only driven by the regular output port here.
+interface pass_if;
+  logic [7:0] data;
+  modport src(output data);
+endinterface
+
+// CHECK-LABEL: moore.module private @PassUser(
+// CHECK-SAME: in %bus_data : !moore.ref<l8>, out data : !moore.l8
+module PassUser(pass_if.src bus, output logic [7:0] data);
+  assign data = 8'h42;
+endmodule
+
+// CHECK-LABEL: moore.module @PassTop(
+module PassTop(output logic [7:0] data);
+  // CHECK: %bus_data = moore.variable : <l8>
+  // CHECK: %u.data = moore.instance "u" @PassUser(bus_data: %bus_data: !moore.ref<l8>) -> (data: !moore.l8)
+  // CHECK-NOT: moore.assign %bus_data
+  // CHECK: moore.assign %bus_data, %u.data : ref<l8>
+  // CHECK-NOT: moore.assign %bus_data
+  // CHECK: moore.output
+  pass_if bus ();
+  PassUser u(.bus(bus), .data(bus.data));
+  assign data = bus.data;
 endmodule
