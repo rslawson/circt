@@ -45,6 +45,7 @@
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
 
@@ -2930,6 +2931,38 @@ struct SetNextWakeupOpLowering
 
 } // namespace
 
+namespace {
+/// Inline the body of an `arc.execute` op between the parts of its block, like
+/// the conversion of the op below, but without converting any types. Used to
+/// lower the ops ahead of the dialect conversion.
+struct ExecuteOpToCF : public OpRewritePattern<arc::ExecuteOp> {
+  using OpRewritePattern::OpRewritePattern;
+  LogicalResult matchAndRewrite(arc::ExecuteOp op,
+                                PatternRewriter &rewriter) const override {
+    auto *blockBefore = op->getBlock();
+    auto *blockAfter = rewriter.splitBlock(blockBefore, op->getIterator());
+    rewriter.setInsertionPointToEnd(blockBefore);
+    mlir::cf::BranchOp::create(rewriter, op.getLoc(), &op.getBody().front(),
+                               op.getInputs());
+    for (auto &block : op.getBody()) {
+      auto outputOp = dyn_cast<arc::OutputOp>(block.getTerminator());
+      if (!outputOp)
+        continue;
+      rewriter.setInsertionPointToEnd(&block);
+      rewriter.replaceOpWithNewOp<mlir::cf::BranchOp>(outputOp, blockAfter,
+                                                      outputOp.getOperands());
+    }
+    rewriter.inlineRegionBefore(op.getBody(), blockAfter);
+    SmallVector<Value> args;
+    for (auto result : op.getResults())
+      args.push_back(
+          blockAfter->addArgument(result.getType(), result.getLoc()));
+    rewriter.replaceOp(op, args);
+    return success();
+  }
+};
+} // namespace
+
 static LogicalResult convert(arc::ExecuteOp op, arc::ExecuteOp::Adaptor adaptor,
                              ConversionPatternRewriter &rewriter,
                              const TypeConverter &converter) {
@@ -3594,6 +3627,38 @@ void LowerArcToLLVMPass::runOnOperation() {
                         builder.getI64IntegerAttr(byteWidth));
       }
     }
+  }
+
+  // Lower `scf.if`, `scf.for`, and `arc.execute` ops to CF ahead of the
+  // dialect conversion. Lowering such an op splits its block, which moves all
+  // operations after it into a new block. The conversion visits operations in
+  // pre-order, such that a block with N such ops moves O(N^2) operations, which
+  // dominates the lowering of large models. Lowering them in reverse pre-order
+  // instead, the last op of a block first, only moves the operations up to the
+  // next op already lowered. Only ops nested in nothing but other such ops are
+  // lowered here; the conversion lowers the others in the order their patterns
+  // expect.
+  {
+    SmallVector<Operation *> scfOps;
+    for (auto &bodyOp : getOperation().getOps()) {
+      if (!isa<FunctionOpInterface, arc::ModelOp>(bodyOp))
+        continue;
+      for (auto &region : bodyOp.getRegions())
+        region.walk<WalkOrder::PreOrder>([&](Operation *op) {
+          if (!isa<scf::IfOp, scf::ForOp, arc::ExecuteOp>(op))
+            return WalkResult::skip();
+          scfOps.push_back(op);
+          return WalkResult::advance();
+        });
+    }
+    RewritePatternSet scfPatterns(&getContext());
+    populateSCFToControlFlowConversionPatterns(scfPatterns);
+    scfPatterns.add<ExecuteOpToCF>(&getContext());
+    // The driver processes the ops starting with the last one in the list.
+    GreedyRewriteConfig config;
+    config.setStrictness(GreedyRewriteStrictness::ExistingOps)
+        .enableFolding(false);
+    (void)applyOpPatternsGreedily(scfOps, std::move(scfPatterns), config);
   }
 
   // Collect the symbols in the root op such that the HW-to-LLVM lowering can

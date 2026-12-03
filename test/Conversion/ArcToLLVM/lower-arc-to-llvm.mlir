@@ -213,15 +213,12 @@ func.func @WriteArray(%arg0: !arc.state<!hw.array<4xi1>>, %arg1: !hw.array<4xi1>
   return
 }
 
+// The branches through an empty body are folded away.
 // CHECK-LABEL: llvm.func @ExecuteEmpty
 func.func @ExecuteEmpty() {
-  // CHECK-NEXT: llvm.br [[BB:\^.+]]
-  // CHECK-NEXT: [[BB]]:
   arc.execute {
-    // CHECK-NEXT: llvm.br [[BB:\^.+]]
     arc.output
   }
-  // CHECK-NEXT: [[BB]]:
   // CHECK-NEXT: llvm.return
   return
 }
