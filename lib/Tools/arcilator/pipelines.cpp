@@ -158,7 +158,7 @@ void circt::populateArcStateAllocationPipeline(
     pm.nest<arc::ModelOp>().addPass(arc::createAllocateState(allocStateOpts));
   }
   pm.addPass(arc::createExtractModelFunctions());
-  if (options.splitFuncsThreshold.getNumOccurrences()) {
+  if (options.splitFuncsThreshold != 0) {
     pm.addPass(arc::createSplitFuncs({options.splitFuncsThreshold}));
   }
   pm.addPass(createCSEPass());
