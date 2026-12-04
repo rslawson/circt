@@ -1326,6 +1326,28 @@ Value Deseq::materializeProjection(OpBuilder &builder, Location loc,
   return value;
 }
 
+/// Check whether a value is a constant with all bits zero.
+static bool isZeroConstant(Value value) {
+  auto *op = value.getDefiningOp();
+  if (!op)
+    return false;
+  if (auto constOp = dyn_cast<hw::ConstantOp>(op))
+    return constOp.getValue().isZero();
+  if (isa<hw::BitcastOp, hw::ArrayCreateOp, hw::StructCreateOp>(op))
+    return llvm::all_of(op->getOperands(), isZeroConstant);
+  if (auto constOp = dyn_cast<hw::AggregateConstantOp>(op)) {
+    std::function<bool(Attribute)> isZero = [&](Attribute attr) {
+      if (auto intAttr = dyn_cast<IntegerAttr>(attr))
+        return intAttr.getValue().isZero();
+      if (auto arrayAttr = dyn_cast<ArrayAttr>(attr))
+        return llvm::all_of(arrayAttr, isZero);
+      return false;
+    };
+    return isZero(constOp.getFields());
+  }
+  return false;
+}
+
 /// Attempt to find and set an preset (initializer) value for the newly created
 /// register. This needs to be a constant value that is either used to
 /// initialize the signal itself, or is unconditionally driven to the signal
@@ -1336,6 +1358,27 @@ Value Deseq::materializeProjection(OpBuilder &builder, Location loc,
 static LogicalResult inferRegisterPreset(seq::FirRegOp regOp,
                                          DriveInfo &drive) {
   auto sigOp = drive.op.getDriven().getDefiningOp<SignalOp>();
+
+  // A register driving a part of a signal, such as an element of an array,
+  // starts out with that part of the signal's initializer. Infer the preset if
+  // the initializer is zero. Without a preset, the register's initial value
+  // would be left unconstrained, and canonicalizations could fold it to a
+  // constant the register is driven with.
+  if (!sigOp) {
+    Value parent = drive.op.getDriven();
+    while (auto *op = parent.getDefiningOp()) {
+      if (!isa<SigArrayGetOp, SigArraySliceOp, SigExtractOp,
+               SigStructExtractOp>(op))
+        break;
+      parent = op->getOperand(0);
+    }
+    if (auto parentSigOp = parent.getDefiningOp<SignalOp>();
+        parentSigOp && parentSigOp.getInit() &&
+        isZeroConstant(parentSigOp.getInit()))
+      regOp.setPresetAttr(IntegerAttr::get(
+          regOp.getType(),
+          APInt::getZero(cast<IntegerType>(regOp.getType()).getWidth())));
+  }
   SmallVector<std::pair<DriveLikeOp, IntegerAttr>> constantDrives;
 
   // Check if a drive happens at the same time as the register drive. Immediate

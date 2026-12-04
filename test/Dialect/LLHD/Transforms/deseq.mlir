@@ -49,6 +49,58 @@ hw.module @ClockPosEdgeExplicitInit(in %clock: i1, in %d: i42) {
   llhd.drv %sig, %value after %time if %enable : i42
 }
 
+// Registers driving a part of a signal with a zero initializer start out as
+// zero. Without a preset, a register only ever driven with a constant would be
+// folded to that constant.
+// CHECK-LABEL: @ClockPosEdgeElementZeroInit(
+hw.module @ClockPosEdgeElementZeroInit(in %clock: i1, in %d: i8) {
+  %zero = hw.constant 0 : i8
+  %zeroArray = hw.constant 0 : i32
+  %init = hw.bitcast %zeroArray : (i32) -> !hw.array<4xi8>
+  %index = hw.constant 1 : i2
+  %time = llhd.constant_time <0ns, 1d>
+  // CHECK: [[REG:%.+]] = seq.firreg %d clock {{%.+}} preset 0 : i8
+  %value, %enable = llhd.process -> i8, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zero, %false : i8, i1)
+  ^bb1(%data: i8, %en: i1):
+    llhd.wait yield (%data, %en : i8, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%d, %true : i8, i1), ^bb1(%zero, %false : i8, i1)
+  }
+  %sig = llhd.sig %init : <!hw.array<4xi8>>
+  %element = llhd.sig.array_get %sig[%index] : <!hw.array<4xi8>>
+  // CHECK: llhd.assign {{%.+}}, [[REG]] :
+  llhd.drv %element, %value after %time if %enable : i8
+}
+
+// Registers driving a part of a signal without an initializer are left
+// unconstrained.
+// CHECK-LABEL: @ClockPosEdgeElementNoInit(
+hw.module @ClockPosEdgeElementNoInit(in %clock: i1, in %d: i8) {
+  %zero = hw.constant 0 : i8
+  %index = hw.constant 1 : i2
+  %time = llhd.constant_time <0ns, 1d>
+  // CHECK: seq.firreg %d clock {{%.+}} : i8
+  %value, %enable = llhd.process -> i8, i1 {
+    %true = hw.constant true
+    %false = hw.constant false
+    cf.br ^bb1(%zero, %false : i8, i1)
+  ^bb1(%data: i8, %en: i1):
+    llhd.wait yield (%data, %en : i8, i1), (%clock : i1), ^bb2(%clock : i1)
+  ^bb2(%prev: i1):
+    %notPrev = comb.xor bin %prev, %true : i1
+    %posedge = comb.and bin %notPrev, %clock : i1
+    cf.cond_br %posedge, ^bb1(%d, %true : i8, i1), ^bb1(%zero, %false : i8, i1)
+  }
+  %sig = llhd.sig : <!hw.array<4xi8>>
+  %element = llhd.sig.array_get %sig[%index] : <!hw.array<4xi8>>
+  llhd.drv %element, %value after %time if %enable : i8
+}
+
 // CHECK-LABEL: @ClockNegEdge(
 hw.module @ClockNegEdge(in %clock: i1, in %d: i42) {
   %c0_i42 = hw.constant 0 : i42
