@@ -1,9 +1,15 @@
 // RUN: arcilator %s --emit-mlir --split-funcs-threshold=4 | FileCheck %s
 
-// Large functions are split into functions called from them.
+// Large functions, including the eval function of a model, are split into
+// functions called from them.
 
 // CHECK-LABEL: llvm.func @Counter_initial(%arg0: !llvm.ptr)
 // CHECK: llvm.call @Counter_initial_split_func0(%arg0)
+// CHECK-DAG: llvm.func @Counter_eval0(%arg0: !llvm.ptr)
+// CHECK-DAG: llvm.func @Counter_eval1(%arg0: !llvm.ptr)
+// CHECK-LABEL: llvm.func @Counter_eval(%arg0: !llvm.ptr)
+// CHECK: llvm.call @Counter_eval0(%arg0)
+// CHECK: llvm.call @Counter_eval1(%arg0)
 hw.module @Counter(in %clk: !seq.clock, in %en: i1, out q: i8, out r: i8) {
   %c1_i8 = hw.constant 1 : i8
   %c2_i8 = hw.constant 2 : i8
