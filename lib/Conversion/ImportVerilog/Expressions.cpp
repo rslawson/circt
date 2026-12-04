@@ -1201,6 +1201,34 @@ struct RvalueExprVisitor : public ExprVisitor {
     auto type = context.convertType(*expr.type);
     if (!type)
       return {};
+
+    // A cast yields the value a variable of the cast type would hold after
+    // being assigned the operand (IEEE 1800-2017 6.24.1). Slang does not size
+    // unbased unsized literals to the cast type in all cases, such as casts to
+    // enum types, so fill the literal to the width of the cast type here, like
+    // an assignment does: `e_t'('1)` sets all bits.
+    if (auto *literal =
+            expr.operand().as_if<slang::ast::UnbasedUnsizedIntegerLiteral>();
+        literal && expr.type->isIntegral() && expr.type->getBitWidth() > 0) {
+      auto width = expr.type->getBitWidth();
+      bool isSigned = expr.type->isSigned();
+      slang::SVInt value(width, 0, isSigned);
+      switch (literal->getLiteralValue().value) {
+      case 0:
+        break;
+      case 1:
+        value.setAllOnes();
+        break;
+      case slang::logic_t::X_VALUE:
+        value = slang::SVInt::createFillX(width, isSigned);
+        break;
+      default:
+        value = slang::SVInt::createFillZ(width, isSigned);
+        break;
+      }
+      return context.materializeSVInt(value, *expr.type, loc);
+    }
+
     return context.convertRvalueExpression(expr.operand(), type);
   }
 

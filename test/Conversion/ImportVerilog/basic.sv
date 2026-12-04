@@ -5608,3 +5608,28 @@ module StructArrayParameter;
     return Info[i].a;
   endfunction
 endmodule
+
+// Casting an unbased unsized literal fills all bits of the cast type, as an
+// assignment does, also for casts to enum types.
+// CHECK-LABEL: moore.module @CastUnbasedUnsizedToEnum(
+// CHECK: [[ZERO:%.+]] = moore.constant 0 : l3
+// CHECK-NEXT: moore.blocking_assign %e0, [[ZERO]] : l3
+// CHECK-NEXT: [[ONES:%.+]] = moore.constant -1 : l3
+// CHECK-NEXT: moore.blocking_assign %e1, [[ONES]] : l3
+// CHECK-NEXT: [[X:%.+]] = moore.constant bXXX : l3
+// CHECK-NEXT: moore.blocking_assign %ex, [[X]] : l3
+// CHECK-NEXT: [[ONES:%.+]] = moore.constant -1 : l3
+// CHECK-NEXT: [[TAG:%.+]] = moore.constant 0 : l5
+// CHECK-NEXT: moore.struct_create [[ONES]], [[TAG]] : !moore.l3, !moore.l5
+module CastUnbasedUnsizedToEnum;
+  typedef enum logic [2:0] {A, B, C} e_t;
+  typedef struct packed { e_t state; logic [4:0] tag; } s_t;
+  e_t e0, e1, ex;
+  s_t s;
+  initial begin
+    e0 = e_t'('0);
+    e1 = e_t'('1);
+    ex = e_t'('x);
+    s = '{state: e_t'('1), tag: '0};
+  end
+endmodule
